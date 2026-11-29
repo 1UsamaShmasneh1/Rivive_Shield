@@ -105,7 +105,7 @@ C4. Obtain a **new explicit approval** for the start plan, then resume from the 
 
 ## Diagram (user goals, not execution sequencing)
 
-The original PNG draft is attached to [Samy's Midterm Trello card](https://trello.com/c/Dml40dua). This review branch includes an SVG preview and the editable DOT source. The PNG attachment remains available on Trello for comparison.
+The current [Samy's Midterm Trello card](https://trello.com/c/pqlTYhDP) tracks the requirements and Use Case deliverables. This review branch includes an SVG preview and the editable DOT source.
 
 ![Rivive Shield P3-R2 Use Case diagram for the separate booking app and desktop controller](Samy_Midterm_UseCase_P3R2.svg)
 
