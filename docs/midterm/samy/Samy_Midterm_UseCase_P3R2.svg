@@ -8,7 +8,7 @@
 <text x="770" y="817" text-anchor="middle" font-size="19" font-weight="bold" fill="#24394d">Independent Study-Room Booking Application</text><text x="770" y="840" text-anchor="middle" font-size="19" font-weight="bold" fill="#24394d">(React + C++ backend + SQLite)</text>
 <g stroke="#7086a0" stroke-width="2" fill="none">
 <path d="M303 431 L358 431 L540 245"/><path d="M303 431 L358 431 L540 355"/><path d="M303 431 L358 431 L540 467"/><path d="M303 431 L358 431 L540 575"/><path d="M303 431 L358 431 L540 690"/>
-<path d="M303 902 L356 902 L542 872"/><path d="M303 902 L356 902 L542 968"/>
+<path d="M303 902 L356 902 L550 890"/><path d="M303 902 L356 902 L550 968"/>
 </g>
 <rect x="32" y="393" width="272" height="75" rx="14" fill="#e4f2ff" stroke="#476789" stroke-width="2"/>
 <text x="168" y="421" text-anchor="middle" font-size="18" font-weight="normal" fill="#24394d">«actor»</text><text x="168" y="443" text-anchor="middle" font-size="18" font-weight="normal" fill="#24394d">Rivive Shield Operator</text>
@@ -19,7 +19,7 @@
 <ellipse cx="780" cy="467" rx="230" ry="36" fill="#fff" stroke="#365976" stroke-width="2"/><text x="780" y="462" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">Review and approve / reject</text><text x="780" y="483" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">exact recovery plan</text>
 <ellipse cx="780" cy="575" rx="230" ry="36" fill="#fff" stroke="#365976" stroke-width="2"/><text x="780" y="570" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">Review independent</text><text x="780" y="591" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">verification outcome</text>
 <ellipse cx="780" cy="690" rx="230" ry="36" fill="#fff" stroke="#365976" stroke-width="2"/><text x="780" y="696" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">Inspect incident history [US-03]</text>
-<ellipse cx="780" cy="872" rx="230" ry="36" fill="#fff" stroke="#365976" stroke-width="2"/><text x="780" y="878" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">View rooms and bookings</text>
+<ellipse cx="780" cy="890" rx="230" ry="30" fill="#fff" stroke="#365976" stroke-width="2"/><text x="780" y="896" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">View rooms and bookings</text>
 <ellipse cx="780" cy="968" rx="230" ry="36" fill="#fff" stroke="#365976" stroke-width="2"/><text x="780" y="974" text-anchor="middle" font-size="17" font-weight="normal" fill="#24394d">Create a study-room booking [US-01]</text>
 </g>
 </svg>
