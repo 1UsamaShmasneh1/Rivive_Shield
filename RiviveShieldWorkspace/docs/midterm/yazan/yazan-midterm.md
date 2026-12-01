@@ -1,55 +1,86 @@
-# Yazan Ganem — Midterm Deliverables (Draft)
-- **Status:** In Progress (Keep **In Progress** until Samy, Ameen, Rawaa, and Usama finalize their parts and candidate SHA)
-- **Working baseline:** `b3f2ff4` (working reference only; includes `RS-15` revert `d7c7bf9e`; NOT the final candidate SHA)
-- **Scope rules:** Planned test cases are unexecuted and separate from any executed test; prior feasibility/library checks are NOT integrated system acceptance tests; `RS-15` is reverted on baseline; `RS-17` is design review only.
+# Yazan Ganem | יזן גאנם — Midterm Deliverables (Updated v2 — Aligned with Samy `f5b52e3`)
 
-## 1. Acceptance Matrix & Traceability (Initial Draft — Pending Samy & Ameen)
-| TC-ID | Test / Item | Initial Ref (`US` / `UC`) | Design Ref | Status / Gap |
+**Status:** In Progress (Keep **In Progress** until Samy, Ameen, Rawaa, and Usama finalize integration and candidate SHA)
+**Working Baseline:** `b3f2ff4` (working reference only; includes `RS-15` revert `d7c7bf9e`; NOT the final candidate SHA)
+**Samy Requirements & UC Reference:** `docs/midterm/samy` @ `f5b52e342d34bcfc97aa51db9d4dd58b933aa9f1`
+**Scope Rules:** Planned acceptance test cases are unexecuted and separate from any executed test; prior feasibility/library checks are NOT integrated system acceptance tests; `RS-15` is reverted on baseline; `RS-17` is design review only.
+
+---
+
+## 1. Acceptance Matrix & Traceability Map (Aligned v2)
+
+| TC-ID | Test / Item | Story & UC Ref | Design / Code Ref | Status / Scope Note |
 | :--- | :--- | :--- | :--- | :--- |
-| `AT-01` | Valid booking & idempotent retry | `US-01`–`US-03`, `UC-01` (pending Samy) | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted; story & alt mapping pending Samy |
-| `AT-02` | Overlapping slot or conflicting request ID rejection | `US-01`–`US-03`, `UC-01` (pending Samy) | `p3_draft.hpp` | Planned / unexecuted; alt mapping pending Samy |
-| `AT-03` | Invalid / malformed input rejection | `US-01`–`US-03`, `UC-01` (pending Samy) | `p3_draft.hpp` | Planned / unexecuted; alt mapping pending Samy |
-| `AT-04` | Storage error & rollback safety | `US-01`–`US-03`, `UC-01` (pending Samy) | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted; prior feasibility checks not integrated tests |
-| `AT-05` | Reverted feature boundary (`RS-15`) | `UC-01` / `US-01`–`US-03` (pending Samy) | Baseline `b3f2ff4` (`d7c7bf9e`) | Reverted on baseline; inactive unless re-introduced & verified |
-| `AT-06` | Passive monitor, rule-based diagnosis & separate incident store | `UC-01` / `US-01`–`US-03` (pending Samy) | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; prior library checks not integrated tests |
-| `AT-07` | Explicit approval, inconclusive fallback & recovery check | `UC-01` / `US-01`–`US-03` (pending Samy) | `p3_draft.hpp` | Planned / unexecuted; manual review & Samy/Ameen pending |
-| `RS-17` | Design review item | `UC-01` / `US-01`–`US-03` (pending Samy) | `p3_draft.hpp` & sequence draft | Design review only; card stays **In Progress** |
+| **AT-01** | Valid study-room booking & idempotent retry | `US-01` | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted |
+| **AT-02** | Overlapping slot or conflicting request ID rejection | `US-01` | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted |
+| **AT-03** | Invalid / malformed input & HTTP error handling | `US-01` | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted |
+| **AT-04** | Booking storage error & rollback safety | `US-01` | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted |
+| **AT-05** | Reverted feature boundary (`RS-15` exclusion check) | `US-02` / `UC-01` | Baseline `b3f2ff4` (`d7c7bf9e`) | Reverted on baseline; inactive unless re-introduced & verified |
+| **AT-06** | Passive monitor, rule-based diagnosis & incident record creation | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; prior feasibility checks not integrated tests |
+| **AT-07** | Operator approval & durable dispatch claim before recovery | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; enforces single durable claim |
+| **AT-08** | Independent verification & confirmed persistence before `Recovered` | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; `Recovered` blocked until persistence succeeds |
+| **AT-09** | `UC-01` Alternative Flow A: Operator rejection / approval timeout | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft | Planned / unexecuted; aborts recovery cleanly |
+| **AT-10** | `UC-01` Alternative Flow B: Recovery action or independent verification failure | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft | Planned / unexecuted; transitions to failed/escalated state |
+| **AT-11** | `UC-01` Alternative Flow C: Inconclusive verification or persistence error | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft | Planned / unexecuted; marks outcome inconclusive (never `Recovered`) |
+| **AT-12** | Inspect application status, activity & incident history (including uncertain outcomes) | `US-03` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; read-only inspection & history view |
+| **RS-17** | Design review item (architecture & sequence alignment) | `US-01`–`US-03`, `UC-01` | `p3_draft.hpp` & Sequence Draft | Design review only; card **stays In Progress** |
 
-## 2. Sequence Diagram Draft (Planned Design Flow — Pending Manual Review)
+---
+
+## 2. Sequence Diagram — `UC-01` (Aligned with `US-02` & Alternative Flows A/B/C)
+
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Op as Operator
-    participant UI as Booking Client
-    participant Booking as Booking Server / Service / SQLite
-    participant Mon as Monitor (Passive Observation)
-    participant Orch as IncidentOrchestrator & Diagnosis
-    participant IncDB as Incident Store (Separate DB)
-    participant Wx as Desktop UI / Presenter / Runtime
+    actor Operator
+    participant UI as RiviveShield UI
+    participant Core as Shield Orchestrator / Backend
+    participant Store as SQLite Incident & Dispatch Store
+    participant Target as Monitored Service / App
 
-    UI->>Booking: Submit booking request (UC-01 / US-01..US-03 initial)
-    Booking->>Booking: Validate input & contract rules
-    alt Valid & available (or idempotent retry)
-        Booking-->>UI: Created / prior booking response
-    else Invalid / conflict / error
-        Booking-->>UI: Rejected / error response (safe state)
-    end
+    Note over Core,Target: Passive Monitoring & Diagnosis (US-02 / UC-01)
+    Target-->>Core: Health / telemetry anomaly detected
+    Core->>Core: Run rule-based diagnosis
+    Core->>Store: Persist incident (status: DIAGNOSED / PENDING_APPROVAL)
+    Store-->>Core: Incident ID confirmed
+    Core-->>UI: Present diagnosis & recovery proposal
 
-    Note over Mon,Booking: Passive observation only; no synthetic probes; no AI in product
+    Note over Operator,Core: Step 1 — Explicit Operator Approval
+    Operator->>UI: Review proposal & submit decision
+    UI->>Core: Forward operator decision
 
-    Mon->>Orch: Enqueue observation evidence
-    Orch->>Orch: Evaluate compiled rules & policy
-    Orch->>IncDB: Persist incident state (separate from booking DB)
-    Orch-->>Wx: Publish view snapshot
+    alt Alternative Flow A: Operator Rejects or Approval Times Out
+        Core->>Store: Persist decision (status: REJECTED / ABORTED)
+        Store-->>Core: Persisted
+        Core-->>UI: Show incident closed without execution
+    else Main Flow: Operator Approves Recovery
+        Note over Core,Store: Step 2 — Durable Dispatch Claim
+        Core->>Store: Acquire durable dispatch claim (atomic lock/lease)
+        Store-->>Core: Claim granted & durably persisted
 
-    alt Explicit operator approval on valid plan
-        Op->>Wx: Submit explicit approval
-        Wx->>Orch: Enqueue approval
-        Orch->>Orch: Revalidate & claim single dispatch
-        Orch->>Mon: Execute allowlisted action & verify recovery
-        Orch->>IncDB: Persist outcome
-        Orch-->>Wx: Publish updated view
-    else Missing/invalid approval or inconclusive check
-        Orch->>IncDB: Retain non-recovered state (no unapproved action / no auto-retry)
-        Orch-->>Wx: Publish updated view
+        Note over Core,Target: Step 3 — Execute Recovery & Independent Verification
+        Core->>Target: Execute bounded recovery action
+        Target-->>Core: Action response
+        Core->>Target: Run independent verification probe
+        Target-->>Core: Probe result
+
+        alt Main Flow: Verification Passed
+            Note over Core,Store: Step 4 — Confirmed Persistence BEFORE Recovered
+            Core->>Store: Persist verification proof & state = RECOVERED
+            alt Persistence Confirmed
+                Store-->>Core: Commit OK
+                Core-->>UI: Display status: RECOVERED
+            else Alternative Flow C2: Persistence Error
+                Store-->>Core: Storage write failed
+                Core-->>UI: Display status: INCONCLUSIVE (persistence unconfirmed)
+            end
+        else Alternative Flow B: Recovery or Verification Failed
+            Core->>Store: Persist failure details (status: FAILED / ESCALATED)
+            Store-->>Core: Commit OK
+            Core-->>UI: Display status: FAILED (escalate to operator)
+        else Alternative Flow C1: Inconclusive Verification Outcome
+            Core->>Store: Persist uncertain probe result (status: INCONCLUSIVE)
+            Store-->>Core: Commit OK
+            Core-->>UI: Display status: INCONCLUSIVE (manual check required)
+        end
     end
