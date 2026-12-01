@@ -17,11 +17,11 @@
 | **AT-04** | Booking storage error & rollback safety | `US-01` | `p3_draft.hpp`, `BookingBackend.cpp` | Planned / unexecuted |
 | **AT-05** | Reverted feature boundary (`RS-15` exclusion check) | `US-02` / `UC-01` | Baseline `b3f2ff4` (`d7c7bf9e`) | Reverted on baseline; inactive unless re-introduced & verified |
 | **AT-06** | Passive monitor, rule-based diagnosis & incident record creation | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; prior feasibility checks not integrated tests |
-| **AT-07** | Operator approval, exact-plan validation & atomic durable claim before `Executing` | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; blocks execution without approval or confirmed claim; preserves last confirmed durable state with `uncertainty` if claim is unconfirmed |
-| **AT-08** | Independent verification (prior read-only SQLite result tied to stopped process generation + new process + functional behavior) & confirmed persistence before `Recovered` | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; `Recovered` blocked unless all checks + persistence succeed; preserves last confirmed durable state with `uncertainty` on persistence failure |
-| **AT-09** | `UC-01` Alternative Flow A: Evaluate all closure guards BEFORE persisting closed `Declined` state | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft (`7f4ef96`) | Planned / unexecuted; `Declined` is a closed state under policy — if closure guards fail, keep last confirmed durable state without closing |
+| **AT-07** | Operator approval, exact-plan validation & single-transaction atomic claim + `Executing` | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; atomic claim and `Executing` are recorded in a single transaction; blocks execution on missing approval or unconfirmed claim and retains last confirmed durable state with `uncertainty` |
+| **AT-08** | Pre-`Start` SQLite check, new process running -> `Verifying` -> functional behavior & confirmed persistence before `Recovered` | `US-02` / `UC-01` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; includes required SQLite check before `Start`, transitions to `Verifying` after new process startup is confirmed, checks functional behavior, and requires confirmed persistence before `Recovered` (retains last confirmed durable state with `uncertainty` on persistence failure) |
+| **AT-09** | `UC-01` Alternative Flow A: Closure guards -> persist closed `Declined` & confirm closure persistence before display | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft (`7f4ef96`) | Planned / unexecuted; evaluates closure guards before `Declined` and requires confirmed closure persistence before displaying `Declined`; if closure persistence fails or guards are unmet, keeps last confirmed durable state with `uncertainty` / without closing |
 | **AT-10** | `UC-01` Alternative Flow B: Failure, insufficient evidence, uncertainty, or persistence error -> `NeedsReview` (no auto-retry) | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft (`7f4ef96`) | Planned / unexecuted; transitions to `NeedsReview` without auto-retry on diagnosed failure/uncertainty, or preserves last confirmed durable state with `uncertainty` when persistence fails |
-| **AT-11** | `UC-01` Alternative Flow C: Force-stop with independent approval, prior plan invalidation & `Prepared` attempt termination, `NeedsReview`, read-only SQLite check after all writers stop (bound to stopped process generation) -> new Start plan & approval | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft (`7f4ef96`) | Planned / unexecuted; requires passing read-only SQLite check after all writers stop before new Start plan & approval |
+| **AT-11** | `UC-01` Alternative Flow C: Force-stop with exact-plan validation, confirmed atomic claim, prior plan termination check, `NeedsReview`, writer-quiesced read-only SQLite check (bound to stopped process generation) -> new Start plan & approval | `US-02` / `UC-01` | `p3_draft.hpp` & Sequence Draft (`7f4ef96`) | Planned / unexecuted; enforces exact-plan validation + confirmed atomic claim + prior plan termination verification before executing Force-stop; blocks execution if prior plan termination is unconfirmed |
 | **AT-12** | Inspect application status, activity & incident history (including `Declined`, `NeedsReview`, and uncertain outcomes) | `US-03` | `p3_draft.hpp`, `RiviveShield.cpp` | Planned / unexecuted; read-only inspection & history view |
 | **RS-17** | Design review item (P3-R2 state policy & sequence alignment) | `US-01`–`US-03`, `UC-01` | `p3_draft.hpp` & Sequence Draft (`7f4ef96`) | Design review only; card **stays In Progress** |
 
@@ -46,88 +46,118 @@ sequenceDiagram
     Core-->>UI: Present diagnosis & prepared recovery plan
 
     Note over Operator,Core: Step 1 — Explicit Operator Approval & Exact-Plan Validation
-    Operator->>UI: Review prepared plan & submit approval decision
+    Operator->>UI: Review prepared plan & submit decision
     UI->>Core: Forward operator decision
 
     alt Missing / Invalid Approval or Plan Validation Fails
-        Core->>Core: Validate exact plan & approval
-        Core-->>Store: Keep last confirmed durable state (block execution)
-        Core-->>UI: Block execution & show status (last confirmed durable state)
+        Core->>Core: Validate exact plan & operator approval
+        Core-->>Store: Retain last confirmed durable state (block execution)
+        Core-->>UI: Block execution; retain last confirmed durable state
 
-    else Alternative Flow A: Operator Rejects Plan (Closed State Requires Pre-Guards)
-        Core->>Store: Evaluate ALL closure guards BEFORE persisting Declined
-        alt All Closure Guards Satisfied
+    else Alternative Flow A: Operator Rejects Plan (Confirmed Closure Persistence Required)
+        Core->>Store: Evaluate closure guards before Declined
+        alt Closure Guards Satisfied
             Store-->>Core: Closure guards satisfied
-            Core->>Store: Persist closed state = Declined
-            Store-->>Core: Declined persisted
-            Core-->>UI: Display closed status: Declined
+            Core->>Store: Persist closed state = Declined & confirm closure commit
+            alt Closure Persistence Confirmed
+                Store-->>Core: Closure commit confirmed
+                Core-->>UI: Display status: Declined
+            else Closure Persistence Failed
+                Store-->>Core: Closure persistence failed
+                Core-->>Store: Retain last confirmed durable state & flag uncertainty
+                Core-->>UI: Report uncertainty; retain last confirmed durable state (not displayed as closed)
+            end
         else Closure Guards Not Satisfied
             Store-->>Core: Closure guards unmet
-            Core-->>Store: Retain last confirmed durable state (do NOT persist Declined / do NOT close)
-            Core-->>UI: Keep last confirmed durable state (unclosed; guards unmet)
+            Core-->>Store: Retain last confirmed durable state (no closing)
+            Core-->>UI: Retain last confirmed durable state (closure guards unmet)
         end
 
-    else Alternative Flow C: Force-Stop Path (Independent Approval & Quiesced SQLite)
+    else Alternative Flow C: Force-Stop Path (Exact-Plan Validation, Confirmed Atomic Claim & Prior Plan Termination)
         Operator->>UI: Request / grant independent approval for Force-Stop
-        UI->>Core: Forward independent Force-Stop approval
-        Core->>Core: Check prior plan invalidation conditions & terminate Prepared attempt if needed
-        Core->>Target: Execute bounded Force-Stop (stop writers / process generation)
-        Target-->>Core: Process stopped (record stopped process generation)
-        Core->>Store: Persist state = NeedsReview
-        Store-->>Core: NeedsReview persisted
-        Core->>Store: Run read-only SQLite check AFTER all writers stop (bound to stopped process generation)
-        alt Read-Only SQLite Check Passed
-            Store-->>Core: SQLite read-only check OK (bound to stopped process generation)
-            Core-->>UI: Ready for new Start plan & new operator approval
-            Operator->>UI: Submit & approve new Start plan
-            UI->>Core: Forward new Start plan & new approval (enters fresh recovery cycle)
-        else Read-Only SQLite Check Failed / Uncertain
-            Store-->>Core: SQLite check failed or inconclusive
-            Core-->>Store: Retain last confirmed durable state / flag uncertainty (block new Start)
-            Core-->>UI: Block new Start; show uncertainty / review state
+        UI->>Core: Forward Force-Stop request & independent approval
+        Core->>Core: Run exact-plan validation for Force-Stop
+        Core->>Store: Commit atomic claim for Force-Stop (single transaction)
+        alt Plan Validation Failed or Atomic Claim Unconfirmed
+            Store-->>Core: Validation failed or atomic claim unconfirmed
+            Core-->>Store: Retain last confirmed durable state & flag uncertainty (block Force-Stop)
+            Core-->>UI: Block Force-Stop; retain last confirmed durable state & report uncertainty
+        else Exact-Plan Validated & Atomic Claim Confirmed
+            Store-->>Core: Atomic claim confirmed
+            Core->>Target: Verify / execute required termination of prior plan & Prepared attempt
+            Target-->>Core: Prior plan termination result
+            alt Prior Plan Termination Not Confirmed
+                Core-->>Store: Retain last confirmed durable state & flag uncertainty (block Force-Stop execution)
+                Core-->>UI: Block Force-Stop execution; prior plan termination unconfirmed & flag uncertainty
+            else Prior Plan Termination Confirmed
+                Core->>Target: Execute bounded Force-Stop (stop writers / process generation)
+                Target-->>Core: Process stopped (record stopped process generation)
+                Core->>Store: Persist state = NeedsReview (no auto-retry)
+                Store-->>Core: NeedsReview persisted
+                Core->>Store: Run read-only SQLite check after all writers stop (bound to stopped process generation)
+                alt Read-Only SQLite Check Passed
+                    Store-->>Core: SQLite read-only check OK (bound to stopped process generation)
+                    Core-->>UI: Ready for new Start plan & new operator approval
+                    Operator->>UI: Submit & approve new Start plan
+                    UI->>Core: Forward new Start plan & new approval (enters fresh recovery cycle)
+                else Read-Only SQLite Check Failed / Uncertain
+                    Store-->>Core: SQLite check failed or inconclusive
+                    Core-->>Store: Retain last confirmed durable state & flag uncertainty (block new Start)
+                    Core-->>UI: Block new Start; report uncertainty
+                end
+            end
         end
 
-    else Main Flow: Approved Plan -> Exact-Plan Validation -> Atomic Durable Claim -> Executing
-        Core->>Core: Validate exact plan & approval
-        Core->>Store: Acquire atomic durable dispatch claim
-        alt Atomic Durable Claim Unconfirmed / Storage Error
-            Store-->>Core: Claim unconfirmed / persistence error
-            Core-->>Store: Retain last confirmed durable state (block execution; no auto-retry)
-            Core-->>UI: Block execution; preserve last confirmed durable state & report uncertainty
-        else Atomic Durable Claim Confirmed
-            Store-->>Core: Atomic durable claim confirmed
-            Core->>Store: Transition state = Executing
-            Store-->>Core: Executing persisted
+    else Main Flow: Exact-Plan Validation -> Single-Transaction Atomic Claim + Executing -> Pre-Start SQLite -> Verifying -> Recovered
+        Core->>Core: Validate exact plan & operator approval
+        Core->>Store: Execute single transaction: acquire atomic durable claim & record state = Executing
+        alt Single Transaction Failed / Claim Unconfirmed
+            Store-->>Core: Transaction failed / claim unconfirmed
+            Core-->>Store: Retain last confirmed durable state & flag uncertainty (no execution / no auto-retry)
+            Core-->>UI: Block execution; retain last confirmed durable state & report uncertainty
+        else Single Transaction Confirmed (Atomic Claim + Executing Recorded)
+            Store-->>Core: Atomic claim + Executing committed in single transaction
 
-            Note over Core,Target: Step 3 — Execute & Verify (Prior SQLite Result + New Process + Functional Behavior)
-            Core->>Target: Execute bounded recovery action
-            Target-->>Core: Action response
-            Core->>Core: Correlate prior read-only SQLite check result (from stopped process generation)
-            Core->>Target: Verify new process health
-            Target-->>Core: New process status
-            Core->>Target: Verify functional behavior
-            Target-->>Core: Functional probe result
+            Note over Core,Target: Step 2 — Required SQLite Check Before Start, New Process Running -> Verifying
+            Core->>Store: Run required SQLite check before Start (bound to stopped process generation)
+            alt Pre-Start SQLite Check Failed / Uncertain
+                Store-->>Core: Pre-Start SQLite check failed / inconclusive
+                Core->>Store: Transition state = NeedsReview (no auto-retry)
+                Store-->>Core: NeedsReview persisted
+                Core-->>UI: Display status: NeedsReview (pre-Start SQLite check failed)
+            else Pre-Start SQLite Check Passed
+                Store-->>Core: Pre-Start SQLite check OK
+                Core->>Target: Start / recover target service & confirm new process running
+                Target-->>Core: New process running confirmed
+                Core->>Store: Transition state = Verifying
+                Store-->>Core: Verifying persisted
 
-            alt Main Flow: All Verification Checks Passed
-                Note over Core,Store: Step 4 — Confirmed Persistence BEFORE Recovered
-                Core->>Store: Persist verification proof & transition state = Recovered
-                alt Persistence Confirmed
-                    Store-->>Core: Commit OK
-                    Core-->>UI: Display status: Recovered
-                else Persistence Failed
-                    Store-->>Core: Persistence error
-                    Core-->>Store: Retain last confirmed durable state (do NOT assume Recovered/NeedsReview saved)
-                    Core-->>UI: Report uncertainty & retain last confirmed durable state (no auto-retry)
-                end
-            else Alternative Flow B: Failure, Insufficient Evidence, or Uncertainty
-                Core->>Store: Persist diagnostic evidence & transition state = NeedsReview (no auto-retry)
-                alt NeedsReview Persistence Confirmed
-                    Store-->>Core: Commit OK
-                    Core-->>UI: Display status: NeedsReview (no auto-retry)
-                else NeedsReview Persistence Failed
-                    Store-->>Core: Persistence error
-                    Core-->>Store: Retain last confirmed durable state & flag uncertainty (no auto-retry)
-                    Core-->>UI: Report uncertainty & retain last confirmed durable state (no auto-retry)
+                Note over Core,Target: Step 3 — Verifying Phase (Prior SQLite Result + New Process + Functional Behavior)
+                Core->>Core: Correlate prior SQLite check result & new process health
+                Core->>Target: Verify functional behavior
+                Target-->>Core: Functional probe result
+
+                alt All Verification Checks Passed
+                    Note over Core,Store: Step 4 — Confirmed Persistence Before Recovered
+                    Core->>Store: Persist verification proof & transition state = Recovered
+                    alt Persistence Confirmed
+                        Store-->>Core: Commit OK
+                        Core-->>UI: Display status: Recovered
+                    else Persistence Failed
+                        Store-->>Core: Persistence error
+                        Core-->>Store: Retain last confirmed durable state & flag uncertainty (no auto-retry)
+                        Core-->>UI: Report uncertainty & retain last confirmed durable state
+                    end
+                else Alternative Flow B: Failure, Insufficient Evidence, or Uncertainty
+                    Core->>Store: Persist diagnostic evidence & transition state = NeedsReview (no auto-retry)
+                    alt NeedsReview Persistence Confirmed
+                        Store-->>Core: Commit OK
+                        Core-->>UI: Display status: NeedsReview (no auto-retry)
+                    else NeedsReview Persistence Failed
+                        Store-->>Core: Persistence error
+                        Core-->>Store: Retain last confirmed durable state & flag uncertainty (no auto-retry)
+                        Core-->>UI: Report uncertainty & retain last confirmed durable state
+                    end
                 end
             end
         end
