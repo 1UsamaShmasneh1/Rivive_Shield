@@ -2,6 +2,13 @@
 
 > **Current midterm review:** [Unified report and evidence index](docs/midterm/MIDTERM-REPORT-REVIEW.md) · [Submission checklist](https://trello.com/c/89GvPD42). This is a review draft, not the final submission. Earlier reports below are historical; the current design baseline remains [P3-R2](docs/design-proposals/P3_STATUS.md).
 
+## Midterm review navigation
+
+- [Unified report](docs/midterm/MIDTERM-REPORT-REVIEW.md) · [Approved two-page proposal source](docs/midterm/PROPOSAL-REVIEW.md) · [Rubric and individual-upload template](docs/midterm/RUBRIC-EVIDENCE-REVIEW.md)
+- [Requirements and UC-01](docs/midterm/samy/Samy_Midterm_Requirements_UseCase_Review_v2.md) · [Use Case diagram](docs/midterm/samy/Samy_Midterm_UseCase_P3R2.svg) · [UC-01 Sequence and planned acceptance cases](RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md) · [Live prioritized backlog](https://trello.com/b/GeLevegk/riviveshield)
+- [Architecture and all seven Class views](docs/midterm/MIDTERM-REPORT-REVIEW.md#3-system-design) · [Approved operator-screen sketch](docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) · [Design and AI-use review materials](docs/midterm/shehab/DESIGN-REVIEW-INTEGRATION.md)
+- [Exact PR #8 and #9 technical review](docs/midterm/PR-8-AND-9-TECHNICAL-REVIEW.md). This is design-review evidence, not formal PR approval or executed acceptance evidence.
+
 **Course:** Software Development Methods  
 **Team leader:** Usama Shmasneh  
 **Team members:** Samy mansour, Ameen Abd Allader, Shehab Shehab, Yazan Ganem, Rawaa Hagrs  
