@@ -59,12 +59,12 @@ sequenceDiagram
             else Closure Persistence Failed
                 Store-->>Core: Closure persistence failed
                 Core-->>Store: Retain last confirmed durable state & flag uncertainty
-                Core-->>UI: Report uncertainty; retain last confirmed durable state (block continuation)
+                Core-->>UI: Report uncertainty#59; retain last confirmed durable state (block continuation)
             end
         else Closure Guards Not Satisfied
             Store-->>Core: Closure guards unmet
             Core-->>Store: Retain last confirmed durable state (block closing / continuation)
-            Core-->>UI: Retain last confirmed durable state; closure guards unmet
+            Core-->>UI: Retain last confirmed durable state#59; closure guards unmet
         end
 
     else Alternative Flow C: Force-Stop Path
@@ -73,7 +73,7 @@ sequenceDiagram
         alt Prepared Termination Not Confirmed
             Repo-->>Core: Prepared termination unconfirmed
             Core-->>Store: Retain last confirmed durable state & flag uncertainty (block continuation)
-            Core-->>UI: Block Force-stop; retain last confirmed durable state & report uncertainty
+            Core-->>UI: Block Force-stop#59; retain last confirmed durable state & report uncertainty
         else Prepared Termination Confirmed
             Repo-->>Core: Prepared termination confirmed
             Core->>Repo: Invalidate old plan
@@ -88,7 +88,7 @@ sequenceDiagram
             alt Plan Validation Failed or Atomic Claim + Executing Failed
                 Store-->>Core: Validation failed or atomic claim + Executing failed
                 Core-->>Store: Retain last confirmed durable state & flag uncertainty (block continuation)
-                Core-->>UI: Block Force-stop; retain last confirmed durable state & report uncertainty
+                Core-->>UI: Block Force-stop#59; retain last confirmed durable state & report uncertainty
             else Exact-Plan Validated & Atomic Claim + Executing Confirmed
                 Store-->>Core: Atomic claim + Executing committed
 
@@ -98,7 +98,7 @@ sequenceDiagram
                 alt Stop Not Confirmed
                     Target-->>Core: Stop unconfirmed
                     Core-->>Store: Retain last confirmed durable state & flag uncertainty (block continuation)
-                    Core-->>UI: Block continuation; stop unconfirmed & report uncertainty
+                    Core-->>UI: Block continuation#59; stop unconfirmed & report uncertainty
                 else Stop Confirmed
                     Target-->>Core: Confirmed stop (writers stopped / stopped process generation)
                     Core->>Store: Persist state = NeedsReview
@@ -109,7 +109,7 @@ sequenceDiagram
                         alt Read-Only SQLite Check Failed / Uncertain
                             Store-->>Core: SQLite check failed / inconclusive
                             Core-->>Store: Retain last confirmed durable state & flag uncertainty (block fresh Start)
-                            Core-->>UI: Block fresh Start; report uncertainty & retain last confirmed durable state
+                            Core-->>UI: Block fresh Start#59; report uncertainty & retain last confirmed durable state
                         else Read-Only SQLite Check Passed
                             Store-->>Core: Read-only SQLite check passed
                             Note over Operator,Target: Proceed to Main Flow with fresh Start plan and approval
@@ -121,7 +121,7 @@ sequenceDiagram
                             alt Fresh Start Validation or Atomic Claim + Executing Failed
                                 Store-->>Core: Failed / unconfirmed
                                 Core-->>Store: Retain last confirmed durable state & flag uncertainty (block continuation)
-                                Core-->>UI: Block Start; retain last confirmed durable state & report uncertainty
+                                Core-->>UI: Block Start#59; retain last confirmed durable state & report uncertainty
                             else Fresh Start Claim + Executing Confirmed
                                 Store-->>Core: Atomic claim + Executing committed
                                 Core->>Target: Start target service
@@ -168,7 +168,7 @@ sequenceDiagram
         alt Read-Only SQLite Check Failed / Uncertain
             Store-->>Core: SQLite check failed / inconclusive
             Core-->>Store: Retain last confirmed durable state & flag uncertainty (block continuation)
-            Core-->>UI: Block Start flow; report uncertainty & retain last confirmed durable state
+            Core-->>UI: Block Start flow#59; report uncertainty & retain last confirmed durable state
         else Read-Only SQLite Check Passed
             Store-->>Core: Read-only SQLite check passed
 
@@ -182,7 +182,7 @@ sequenceDiagram
             alt Missing/Invalid Approval, Plan Validation Failed, or Atomic Claim + Executing Failed
                 Store-->>Core: Unconfirmed / failed
                 Core-->>Store: Retain last confirmed durable state & flag uncertainty (block continuation)
-                Core-->>UI: Block Start; retain last confirmed durable state & report uncertainty
+                Core-->>UI: Block Start#59; retain last confirmed durable state & report uncertainty
             else Exact-Plan Validated & Atomic Claim + Executing Confirmed
                 Store-->>Core: Atomic claim + Executing committed
 
@@ -218,3 +218,80 @@ sequenceDiagram
             end
         end
     end
+```
+
+## 3. Draft acceptance procedures for human review
+
+All cases below are **Planned / Not Run**. They are acceptance specifications, not execution results. Keep the baseline matrix above as the source for traceability. Use a Windows x64 lab fixture with synthetic data only; reconcile each draft procedure with the approved UC-01 and record any corrections before submission.
+
+### AT-01 — US-01
+
+- **Preconditions:** A clean, available slot in the lab fixture and a new request ID.
+- **Steps:** Send a valid booking. Repeat it with the same request ID and same payload. Inspect the response and durable booking rows.
+- **Expected observable result:** One durable booking; the replay refers to the original booking and does not add a row.
+
+### AT-02 — US-01
+
+- **Preconditions:** An existing booking and its request ID.
+- **Steps:** Submit a different request ID for an overlapping slot, then reuse the original ID with a changed payload. Compare the database with the fixture.
+- **Expected observable result:** Both conflicting requests are rejected without replacing or duplicating the original booking.
+
+### AT-03 — US-01
+
+- **Preconditions:** A clean booking fixture and an enabled local API.
+- **Steps:** Send malformed JSON, then a syntactically valid request with an invalid interval. Inspect both responses and the booking store.
+- **Expected observable result:** Client errors are observable, the service stays available, and neither invalid request creates a booking.
+
+### AT-04 — US-01
+
+- **Preconditions:** A disposable booking fixture with a known existing row and a controllable storage failure.
+- **Steps:** Inject a write/commit failure during a new booking. Inspect the response, reopen the fixture, and compare rows to the baseline.
+- **Expected observable result:** The API does not confirm the booking; no partially written booking persists and existing rows remain unchanged.
+
+### AT-05 — US-02 / UC-01
+
+- **Preconditions:** A checkout of the declared working baseline containing the RS-15 revert.
+- **Steps:** Verify the revert is in history and review the supported route/UI list and report scope.
+- **Expected observable result:** RS-15 is not represented as enabled, implemented or passed at this baseline.
+
+### AT-06 — US-02 / UC-01
+
+- **Preconditions:** An authorized lab-owned target and a synthetic condition covered by an approved diagnosis rule.
+- **Steps:** Observe the target using passive monitoring; trigger the fixture and inspect the proposal and incident log without granting approval.
+- **Expected observable result:** The incident retains evidence and the proposed decision; passive diagnosis does not start or force-stop the target.
+
+### AT-07 — US-02 / UC-01
+
+- **Preconditions:** A lab-owned target with confirmed stopped writers and an independent approver.
+- **Steps:** Check SQLite read-only, prepare the exact Start plan, approve it, validate its unchanged identity, then claim and dispatch it. Repeat with stale approval.
+- **Expected observable result:** The valid attempt claims once and records Executing before dispatch; the stale approval causes no dispatch.
+
+### AT-08 — US-02 / UC-01
+
+- **Preconditions:** An approved Start operation with a test target and an independent verification fixture.
+- **Steps:** Observe Start and Verifying. Verify process identity and booking behavior. In a separate variant, fail final persistence.
+- **Expected observable result:** Recovered appears only after independent verification and confirmed durable persistence. The failure variant reports uncertainty and retains the last confirmed state.
+
+### AT-09 — US-02 / UC-01
+
+- **Preconditions:** A prepared plan and closure-guard fixtures permitting or rejecting closure.
+- **Steps:** Decline the plan in the permitted variant; verify persistence and only then display. Repeat with guard failure and persistence failure.
+- **Expected observable result:** Declined is displayed only after confirmed permitted closure. Otherwise, retain the last confirmed state, report uncertainty as required, and do not dispatch.
+
+### AT-10 — US-02 / UC-01
+
+- **Preconditions:** Separate lab fixtures for failed verification, insufficient evidence, and failed persistence.
+- **Steps:** Run each fixture; inspect the resulting durable state, user-facing status, and automatic retry count.
+- **Expected observable result:** Where persistence succeeds, uncertain or failed verification remains NeedsReview. If persistence fails, the prior confirmed state remains with uncertainty. No auto-retry occurs.
+
+### AT-11 — US-02 / UC-01
+
+- **Preconditions:** A lab-owned target requiring explicit Force-stop and an existing prepared plan.
+- **Steps:** Confirm termination of the old Prepared plan, invalidate it, prepare and independently approve the exact Force-stop plan, claim once, then confirm and persist the stopped outcome. After writers stop, verify SQLite read-only for that stopped generation; prepare and approve a fresh Start plan.
+- **Expected observable result:** No duplicate dispatch or reused approval; failure of any guard blocks continuation. A fresh Start is admitted only after confirmed stop, durable outcome, matching successful SQLite check and new approval.
+
+### AT-12 — US-03
+
+- **Preconditions:** A fixture containing sample Declined, NeedsReview and uncertain incident outcomes.
+- **Steps:** Open status, activity and incident history; inspect records and compare the store before and after display.
+- **Expected observable result:** Records distinguish confirmed and uncertain outcomes. Inspection does not alter incidents or trigger recovery.
