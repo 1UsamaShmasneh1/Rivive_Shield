@@ -38,4 +38,4 @@ Repository commit: https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/<appr
 Actual contributors: <names verified by the team against the evidence>
 ```
 
-Send the confirmed full commit link and evidence-backed contributor list to the team before anyone uses this template. The announcement says **14 December 2026, 23:00**; verify the course-platform timezone rather than inferring one from this document. A Trello move, forum post or tag cannot substitute for each student’s submission.
+Send the confirmed full commit link and evidence-backed contributor list to the team before anyone uses this template. **Team plan: 21 December 2026**, based on the lecturer’s verbal announcement as reported by Usama. Moodle still lists **14 December 2026 at 23:00** without a timezone. The cutoff time for 21 December is unconfirmed; do not carry over the Moodle time to that date. A Trello move, forum post or tag cannot substitute for each student’s submission.
