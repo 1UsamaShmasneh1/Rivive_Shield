@@ -12,7 +12,7 @@ The first version is a Windows x64 lab demonstration using fictitious data. It u
 
 Manual diagnosis is simpler but harder to audit consistently. General monitoring can flag symptoms, but does not by itself enforce an exact reviewed recovery plan. The chosen design makes boundaries and outcomes visible. Planned evaluation: at least ten lab runs as a target, with no unauthorized or duplicate action and no loss of valid fixture data. These are goals, not observed results. Open questions: who runs each case, the actual evaluation date, usability of the operator screen, and future hosting/measurement safeguards.
 
-- **Proposal:** [7 December final-review candidate](PROPOSAL-REVIEW.md) (nine criteria; exported PDF: 3 pages). Exact approval is pending. The [17 November baseline](../01-proposal-updated-2026-11-17.md) remains available for provenance.
+- **Proposal:** [7 December final-review candidate](PROPOSAL-REVIEW.md) (nine criteria; exported and visually checked A4 PDF: 2 pages). Exact approval is pending. The [17 November baseline](../01-proposal-updated-2026-11-17.md) remains available for provenance.
 - **Feasibility:** [Ameen's pinned evidence and limits](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/FEASIBILITY_EVIDENCE_AND_LIMITS.md). Historical syntax/tooling checks do not establish integrated acceptance.
 - **Proposal ownership:** [Usama's checklist](https://trello.com/c/bqeA0FRK). Use the recorded forum/lecturer evidence rather than inferring approval of this new draft.
 
