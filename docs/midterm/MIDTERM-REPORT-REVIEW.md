@@ -12,7 +12,7 @@ The first version is a Windows x64 lab demonstration using fictitious data. It u
 
 Manual diagnosis is simpler but harder to audit consistently. General monitoring can flag symptoms, but does not by itself enforce an exact reviewed recovery plan. The chosen design makes boundaries and outcomes visible. Planned evaluation: at least ten lab runs as a target, with no unauthorized or duplicate action and no loss of valid fixture data. These are goals, not observed results. Open questions: who runs each case, the actual evaluation date, usability of the operator screen, and future hosting/measurement safeguards.
 
-- **Proposal:** [7 December final-review candidate](PROPOSAL-REVIEW.md) (nine criteria; exported and visually checked A4 PDF: 2 pages). Exact approval is pending. The [17 November baseline](../01-proposal-updated-2026-11-17.md) remains available for provenance.
+- **Proposal:** [7 December final-review candidate](PROPOSAL-REVIEW.md) (nine criteria; exported and visually checked A4 PDF: 2 pages). Usama approved the exact two-page proposal on 7 December; [approval record](https://trello.com/c/bqeA0FRK). The [17 November baseline](../01-proposal-updated-2026-11-17.md) remains available for provenance.
 - **Feasibility:** [Ameen's pinned evidence and limits](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/FEASIBILITY_EVIDENCE_AND_LIMITS.md). Historical syntax/tooling checks do not establish integrated acceptance.
 - **Proposal ownership:** [Usama's checklist](https://trello.com/c/bqeA0FRK). Use the recorded forum/lecturer evidence rather than inferring approval of this new draft.
 
@@ -38,8 +38,8 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 
 - [Architecture subsection (PR #8, review pending)](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/ARCHITECTURE_SECTION_EN.md) · [Class diagram source audit](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/CLASS_SOURCE_AUDIT.md)
 - Class views (pinned review sources): [Booking](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/booking_exact.svg), [Incident](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/incident_exact.svg), [Monitor](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/monitor_exact.svg), [Process](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/process_exact.svg), [Recovery](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/recovery_exact.svg), [UI](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/ui_exact.svg), [Value types](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/values_exact.svg).
-- [Design alternatives and actual AI-use log (PR #9, review pending)](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/7412e13/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md).
-- **Main-screen sketch approval: open.** Work reference to compare with the source: *Target status and incident list* → *read-only evidence* → *proposed exact action and decision* → *independent result and incident history*. These labels are a review aid, not an approved replacement for Rawaa's sketch. See [Rawaa's integration card](https://trello.com/c/BVUaBM6f).
+- [Integration revision of design alternatives and AI-use log](shehab/DESIGN-REVIEW-INTEGRATION.md) · [Shehab's exact PR #9 source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/7412e13/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md). Formal review remains pending.
+- **Main-screen sketch approval: open.** [Open the editable and rendered SVG review option](diagrams/main-screen-review-wireframe.svg). This is an independently prepared review option, not an attribution to Rawaa or a claim of UI implementation. Check against her original version before selecting the final drawing. Work reference: *Target status and incident list* → *read-only evidence* → *proposed exact action and decision* → *independent result and incident history*. These labels are a review aid, not an approved replacement for Rawaa's sketch. See [Rawaa's integration card](https://trello.com/c/BVUaBM6f).
 
 ### Technical review evidence
 
@@ -59,7 +59,7 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 
 ### Release checklist
 
-- [ ] Approve the exact proposal and verify the rendered page count.
+- [x] Usama approved the exact proposal; the rendered PDF was visually verified at two pages.
 - [ ] Review PR #8 and PR #9 at exact revisions, and review the final sketch source and preview.
 - [ ] Verify the UC-01 Sequence render and all report/README navigation at the same immutable commit.
 - [ ] Check the master card item by item, confirm real contributions and record one approved full commit URL.
