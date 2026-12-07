@@ -28,6 +28,7 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 
 - [Samy's requirements and worked use case](samy/Samy_Midterm_Requirements_UseCase_Review_v2.md) · [Use Case SVG](samy/Samy_Midterm_UseCase_P3R2.svg) · [editable DOT](samy/Samy_Midterm_UseCase_P3R2.dot)
 - [Sequence and planned acceptance procedures](../../RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md) · [Trello requirements](https://trello.com/c/pqlTYhDP)
+- **Planned-task backlog:** [Trello — Rivive Shield](https://trello.com/b/GeLevegk/riviveshield). Confirm priorities during final review.
 - Every case is **Planned / Not Run**. This packet does not claim an executed end-to-end test or RS-15 delivery.
 
 ## 3. System design
@@ -37,6 +38,7 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 **Patterns and trade-offs:** The Repository Pattern separates booking logic from SQLite persistence. An explicit finite state machine makes permitted transitions and uncertain outcomes reviewable; compiled deterministic rules narrow diagnostic behavior at the cost of fewer supported incidents. Unrestricted recovery commands and runtime AI are not selected for the first version.
 
 - [Architecture subsection (PR #8, review pending)](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/ARCHITECTURE_SECTION_EN.md) · [Class diagram source audit](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/CLASS_SOURCE_AUDIT.md)
+- Other design diagrams: [Use Case SVG](samy/Samy_Midterm_UseCase_P3R2.svg) · [UC‑01 Sequence source](../../RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md).
 - Class views (pinned review sources): [Booking](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/booking_exact.svg), [Incident](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/incident_exact.svg), [Monitor](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/monitor_exact.svg), [Process](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/process_exact.svg), [Recovery](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/recovery_exact.svg), [UI](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/ui_exact.svg), [Value types](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/values_exact.svg).
 - [Integration revision of design alternatives and AI-use log](shehab/DESIGN-REVIEW-INTEGRATION.md) · [Shehab's exact PR #9 source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/7412e13/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md). Formal review remains pending.
 - **Main-screen sketch approved by Usama (7 December 2026).** [Approved editable SVG and preview](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) · [Approval record on Rawaa's Trello card](https://trello.com/c/BVUaBM6f). This exact revision preserves Rawaa’s main-screen layout and concept and uses the official logo with a transparent background. The fictional incident is awaiting approval of an exact Start plan for one owned target after stopped writers and the read-only SQLite check. Activity and target health reflect the same pre-approval state; independent verification has not started, and Force-stop requires its own plan and approval. The SVG is an editable recreation, not Rawaa’s original source or proof of implementation. The [older independent wireframe](diagrams/main-screen-review-wireframe.svg) is historical and not the approved sketch.
@@ -58,6 +60,8 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 | Rawaa | Integration draft, sketch and documentation review, reported | [Work card](https://trello.com/c/BVUaBM6f); [the exact revision based on her original concept](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) was approved by Usama. Final report approval remains open. |
 
 ### Release checklist
+
+See the [rubric-to-evidence map and individual handoff template](RUBRIC-EVIDENCE-REVIEW.md) for exact review and submission gaps.
 
 - [x] Usama approved the exact proposal; the rendered PDF was visually verified at two pages.
 - [x] Usama approved the exact transparent-logo sketch revision after its SVG source and rendered preview were checked.

@@ -1,0 +1,41 @@
+# Midterm rubric and evidence map
+
+**Status:** Team review candidate, not a final SHA, a grade, or evidence of tested runtime acceptance. This map follows the [master submission checklist](https://trello.com/c/89GvPD42), which transcribes the lecturer’s midterm announcement. The assessed areas are proposal and scope (20), requirements (40) and design (40), totaling 100 points and 30% of the course. The README is mandatory but not separately scored.
+
+The proposal is the owner-approved two-page PDF backed by the [pinned source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/12c6eaf60cd6426151c2f0f972551415d85678bb/docs/midterm/PROPOSAL-REVIEW.md) and [proposal card](https://trello.com/c/bqeA0FRK). Its date and open-review wording describe the drafting point; the separate approval record supersedes that wording. Do not change the approved artifact just to update its status.
+
+## Proposal and scope · nine topics
+
+| Rubric topic | Evidence in the proposal | What the evidence does and does not establish |
+| --- | --- | --- |
+| 1. Problem and need | [§1](PROPOSAL-REVIEW.md#1-problem-and-need) | Operator lacks enough evidence to safely diagnose and verify recovery; need is distinct from the proposed controller. |
+| 2. Proposed solution | [§2](PROPOSAL-REVIEW.md#2-proposed-solution) | Controlled lab controller, bounded diagnosis, explicit action approval and independent verification; the proposal can evolve. |
+| 3. Users and stakeholders | [§3](PROPOSAL-REVIEW.md#3-users-and-stakeholders) | Identifies the operator, booking user, team and lecturer and what each needs. |
+| 4. Current approach and alternatives | [§4](PROPOSAL-REVIEW.md#4-current-approach-and-alternatives) | Compares manual handling and monitoring/alerting; articulates a reason to switch in a small lab without claiming usability has been proven. |
+| 5. Goal, objectives and measures | [§5](PROPOSAL-REVIEW.md#5-goal-objectives-and-measures) | Specifies 10 planned integrated runs and three zero-event targets; past preparation target is not an integrated evaluation deadline. Execution date and ownership are not confirmed. |
+| 6. First version and boundaries | [§6](PROPOSAL-REVIEW.md#6-first-version-and-boundaries) | Identifies MVP hypothesis, Windows x64 local scope, operator walkthrough, and separate deferred/excluded features. |
+| 7. Feasibility, constraints and risks | [§7](PROPOSAL-REVIEW.md#7-feasibility-constraints-and-risks) | Historical tooling and isolated checks, constraints and mitigations; integrated results and a new effort/budget estimate are not asserted. |
+| 8. Value and AI | [§8](PROPOSAL-REVIEW.md#8-value-and-ai) | Educational noncommercial value; distinguishes development-time tools from the no-runtime-AI MVP and reserves evaluation of future AI. |
+| 9. Open questions | [§9](PROPOSAL-REVIEW.md#9-open-questions) | Identifies unconfirmed test allocation, operator understanding, future performance measures and hosting safeguards. |
+
+## Evidence across the report
+
+| Rubric area | Links to evidence | Before freezing the submission |
+| --- | --- | --- |
+| Report and README | [Unified three-part report](MIDTERM-REPORT-REVIEW.md); [README](../../README.md); [master checklist](https://trello.com/c/89GvPD42) | Review at a single immutable candidate, including rendered navigation and original vs. current documents. |
+| Forum and lecturer decision | [Proposal owner card](https://trello.com/c/bqeA0FRK); [README attribution](../../README.md) | Verify the one team thread, names, proposal link and exact approval/reply in the course forum; team approval of the proposal here is not lecturer evidence or individual submission. |
+| Requirements | [US‑01–US‑03 and UC‑01](samy/Samy_Midterm_Requirements_UseCase_Review_v2.md); [Yazan’s acceptance matrix](../../RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md); [Trello backlog](https://trello.com/b/GeLevegk/riviveshield) | Verify titles/priorities across the planned-task backlog. The central story is US‑02; AT‑01–AT‑12 are documented and were not run; AT‑05 covers the reverted-feature boundary. |
+| Architecture and UML | [System design](MIDTERM-REPORT-REVIEW.md#3-system-design); [Use Case SVG](samy/Samy_Midterm_UseCase_P3R2.svg); [Sequence source and procedures](../../RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md); [Ameen’s pinned class-diagram audit](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c06ffb3955caaa98698ab87c94efc9b280/CLASS_SOURCE_AUDIT.md) | Review PR #8 at `5cfc96c` with Usama and Shehab. Verify rendered class semantics against P3‑R2; locally rendered Mermaid is not proof of GitHub’s display. |
+| Design rationale and AI-use evidence | [Integrated decisions, patterns and AI-use log](shehab/DESIGN-REVIEW-INTEGRATION.md); [Shehab’s PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9) | Obtain Usama’s review of exact PR #9 head `7412e13`; confirm actual tools/models and human-review records with contributors. Do not add guessed versions or unsupported claims of performance, privacy or cost. |
+| Sketch and contribution attribution | [Approved exact sketch](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg); [approval and current cover on Rawaa’s card](https://trello.com/c/BVUaBM6f); [six-person evidence table](MIDTERM-REPORT-REVIEW.md#contribution-evidence-verify-before-release); [current allocation](../../README.md#approved-team-responsibilities) | The owner approved the specific sketch, not the entire report. Validate each actual contributor against their evidence; attribution does not reassign tasks. |
+| Individual submission | [Master workflow and announced deadline](https://trello.com/c/89GvPD42) | Freeze one full 40-character SHA after review. Every contributing student uploads their own short file and retains their receipt. No final SHA or receipts have been verified here. |
+
+## Individual handoff · fill only after the candidate is frozen
+
+```text
+Rivive Shield — Midterm
+Repository commit: https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/<approved-full-commit-sha>
+Actual contributors: <names verified by the team against the evidence>
+```
+
+Send the confirmed full commit link and evidence-backed contributor list to the team before anyone uses this template. The announcement says **14 December 2026, 23:00**; verify the course-platform timezone rather than inferring one from this document. A Trello move, forum post or tag cannot substitute for each student’s submission.
