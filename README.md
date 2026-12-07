@@ -1,5 +1,7 @@
 # Rivive Shield
 
+> **Current midterm review:** [Unified report and evidence index](docs/midterm/MIDTERM-REPORT-REVIEW.md) · [Submission checklist](https://trello.com/c/89GvPD42). This is a review draft, not the final submission. Earlier reports below are historical; the current design baseline remains [P3-R2](docs/design-proposals/P3_STATUS.md).
+
 **Course:** Software Development Methods  
 **Team leader:** Usama Shmasneh  
 **Team members:** Samy mansour, Ameen Abd Allader, Shehab Shehab, Yazan Ganem, Rawaa Hagrs  
