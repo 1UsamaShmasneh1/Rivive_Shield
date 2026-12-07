@@ -58,10 +58,10 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 ## 3. Team AI-Use Record (Consolidated Log — All 6 Members)
 
 ### 3.1 Samy (Requirements, User Stories & `UC-01`)
-- **AI Tool:** ChatGPT (`GPT-6` / OpenAI).
-- **Task & Outputs:** Assisted in drafting Requirements, User Stories (`US-01` to `US-03`), Acceptance Criteria, `UC-01` (main and alternative flows), and Use Case Diagrams (`PNG` and `DOT`), as well as reviewing alignment against the P3-R2 contract and `RS-05` (`docs/midterm/samy` at commit `7f4ef9686478014bd23a65a7564ce7b0229b5c1f`).
-- **Input Data Note:** Only project specification files and Trello board items were referenced during review (no personal or university-sensitive data entered).
-- **Human Verification & Scope Status:** Visually inspected the diagrams, cross-checked requirements against the approved P3 contract (`2f9267f`) with Rawaa, and personally reviewed and corrected the three user stories, acceptance criteria, flows, Trello link, and diagram formatting. Alignment with Yazan's acceptance matrix and final integration remain pending. No new runtime tests were executed, and no unexecuted test results were claimed.
+- **AI Tool:** ChatGPT (OpenAI), GPT-6 and GPT-6.2 as reported; other versions, if any, are unrecorded.
+- **Input Data Note:** Team-internal project documentation, design contracts and task-board content, plus fictitious scenarios and test examples (self-report). This is not an exclusively public/fictitious-input attestation.
+- **Task & Outputs:** Assisted with requirements, user stories, acceptance criteria, UC-01, Use Case diagram and contribution-alignment reviews. Reviewed and edited outputs entered the midterm at [`7f4ef96`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7f4ef9686478014bd23a65a7564ce7b0229b5c1f), merged through [PR #10](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/10).
+- **Human Verification & Scope Status:** Samy personally reviewed the stories, criteria, and main and alternative flows, and corrected the Trello link and diagram layout. Final diagrams are SVG and DOT. No new runtime tests were run.
 
 ### 3.2 Usama Shamasneh (`RS-07` Item 5)
 - **AI Tool:** ChatGPT by OpenAI (specific model version: **Unknown / Unrecorded**).
@@ -85,15 +85,19 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 - **Task & Outputs:** Assisted in structuring and aligning `RS-25_Rule_Catalogue.md` and `RS-25_Rule_Tests_Spec.md` (`PR #6`, branch `rs-25-rule-catalogue`) with the P3-R2 contract baseline (`p3_draft.hpp`, `BEHAVIOR_AND_GATES.md`), structuring the Midterm Design Decisions & Alternative Comparison, and consolidating the team AI-use log.
 - **Input Data Note:** Only approved project specification/contract files and team AI-use summaries were provided; no personal, university-sensitive, or secret data was entered.
 - **Human Verification & Scope Status:** Manually reviewed all generated text, comparison criteria, and rules line-by-line against `p3_draft.hpp` and `BEHAVIOR_AND_GATES.md`, verified diffs on GitHub, and pushed updates for team review. No runtime code or test execution was performed, and all RS-25 tests remain explicitly marked as **Planned / Not Run**.
+- **Separate RS-24 pre-coding disclosure:** [Shehab’s Trello log](https://trello.com/c/cJG1z0aR#action-6b1724e2334564c761effbad) reports AI assistance in comparing the proposal and W01–W26 with P3-R2 and the checklist. For that review he reports public/technical inputs, no personal/student/college-sensitive information, and manual verification of notes, schema, PRAGMA requirements and the test matrix. This scope does not cover all midterm uses or constitute the independent PR #8 review.
 
 ### 3.6 Ameen (Architecture, Class Diagrams & Feasibility Evidence — `PR #8`)
-- **AI Tool:** ChatGPT — OpenAI (`GPT-6`).
-- **Task & Outputs:** Assisted in drafting and formatting the Architecture section, generating Class Diagram renderings from PlantUML files, drafting the Feasibility Evidence and technical risks summary, and documenting the submission under `PR #8`.
-- **Human Verification & Scope Status:** Cross-checked class names against the approved P3-R2 contracts and reviewed all files and outputs on GitHub. Corrected the containment relationship in the Incident Diagram, with both fixes verified by Usama at commit `5cfc96c`. Full alignment and final package sign-off remain under review.
+- **AI Tool:** ChatGPT (OpenAI). Ameen reports GPT-6 for the current session; earlier model versions were not independently recorded.
+- **Input Data Note:** Team-internal design, contract and task materials, public technical materials, and fictitious examples (self-report).
+- **Task & Outputs:** Architecture, Class Diagrams, feasibility and test limitations, dependencies and technical risks entered midterm materials at [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), revision `5cfc96c`. Separate AI-assisted RS-24 SQLite proposal and Windows x64 test planning received pre-coding review with clarifications, not implementation or test acceptance.
+- **Human Verification & Scope Status:** The `IncidentRecord`–`PreparedAttemptTermination` relation was corrected to `1 → 0..*`; Usama verified that correction and preservation of approved PlantUML, and Rawaa acknowledged the architecture and diagram links. Ameen reports that his full review of attributes, methods and relationships is incomplete. Shehab’s independent PR #8 review remains required, and the PR is open.
 
 ---
 
 ## 4. Privacy Boundary, Tool Accessibility & Product Architecture Compliance
+
+**Documentation baseline:** The team lead accepts recording the disclosures available at this checkpoint. This is not a blanket privacy attestation or approval of an incomplete human review. No additional contributor statements or private source materials are required to record this baseline.
 
 - **Strict Privacy & Data Boundary:** For the submission, use only fictitious scenarios and public information as AI inputs. Never share personal or college information, credentials, private student records, or repository secrets. Individual statements above are contributor reports; the team-wide input audit remains incomplete.
 - **Free / Equivalent Tool Path Confirmation:** No paid AI subscriptions or proprietary paid tools are required to reproduce, review, or verify any deliverable in this submission. All documentation drafting, Markdown verification, and diagram checks can be performed using free web tiers or standard open-source/local tools (e.g., Visual Studio Code, PlantUML, and Git).
