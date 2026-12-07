@@ -162,7 +162,7 @@ sequenceDiagram
         end
 
     else Main Flow: Stopped Writers -> Read-Only SQLite Check -> Prepare Start Plan -> Approval -> Exact-Plan Validation -> Atomic Claim + Executing -> Start -> Verifying -> Independent Verification -> Confirmed Persistence -> Recovered
-        Note over Store,Target: Step 1 — Stopped Writers -> Read-Only SQLite Check
+        Note over Core,Target: Step 1 — Stopped Writers -> Read-Only SQLite Check
         Target-->>Core: Confirm writers stopped (stopped process generation)
         Core->>Store: Run read-only SQLite check (bound to stopped process generation)
         alt Read-Only SQLite Check Failed / Uncertain
