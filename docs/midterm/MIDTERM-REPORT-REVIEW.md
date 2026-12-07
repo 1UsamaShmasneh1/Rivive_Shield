@@ -39,7 +39,7 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 - [Architecture subsection (PR #8, review pending)](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/ARCHITECTURE_SECTION_EN.md) · [Class diagram source audit](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/CLASS_SOURCE_AUDIT.md)
 - Class views (pinned review sources): [Booking](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/booking_exact.svg), [Incident](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/incident_exact.svg), [Monitor](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/monitor_exact.svg), [Process](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/process_exact.svg), [Recovery](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/recovery_exact.svg), [UI](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/ui_exact.svg), [Value types](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/values_exact.svg).
 - [Integration revision of design alternatives and AI-use log](shehab/DESIGN-REVIEW-INTEGRATION.md) · [Shehab's exact PR #9 source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/7412e13/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md). Formal review remains pending.
-- **Main-screen sketch approval: open.** [Open the editable and rendered SVG review option](diagrams/main-screen-review-wireframe.svg). This is an independently prepared review option, not an attribution to Rawaa or a claim of UI implementation. Check against her original version before selecting the final drawing. Work reference: *Target status and incident list* → *read-only evidence* → *proposed exact action and decision* → *independent result and incident history*. These labels are a review aid, not an approved replacement for Rawaa's sketch. See [Rawaa's integration card](https://trello.com/c/BVUaBM6f).
+- **Main-screen sketch approval: open.** [Editable and rendered UC-01 revision of Rawaa’s sketch](diagrams/rawaa-main-screen-uc01-review.svg), based on her original panel layout and concept, reviewed against [her integration card](https://trello.com/c/BVUaBM6f). The preview shows one fictional incident awaiting approval of an exact Start plan for an owned target after stopped writers and the read-only SQLite check. Activity and target health reflect this same moment; independent verification has not started, and a Force-stop would require separate approval. This SVG is a recreation, not Rawaa’s editable original or proof of implementation. The older [independent wireframe](diagrams/main-screen-review-wireframe.svg) is retained for history, not proposed for submission.
 
 ### Technical review evidence
 
@@ -50,12 +50,12 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 
 | Contributor | Work reflected in this candidate | Evidence or status |
 | --- | --- | --- |
-| Usama | Proposal/scope audit and package coordination | [Proposal card and review record](https://trello.com/c/bqeA0FRK); final authored proposal link pending. |
+| Usama | Proposal/scope audit and package coordination | [Proposal card and review record](https://trello.com/c/bqeA0FRK); approved [two-page proposal source](PROPOSAL-REVIEW.md). |
 | Samy | Requirements, UC-01 and Use Case diagram | [Merged PR #10](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/10). |
 | Ameen | Architecture, class sources and feasibility | [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), exact independent review open. |
 | Shehab | Design decisions, alternatives and AI-use log | [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9), exact owner review open. |
 | Yazan | UC-01 sequence and acceptance traceability baseline | [49cef2c](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/49cef2cde117065e7eddc75800571eda22ed36cf); repaired source and procedures in this branch are separate review edits. |
-| Rawaa | Integration draft, sketch and documentation review, reported | [Work card](https://trello.com/c/BVUaBM6f); shared exact draft/sketch link pending. |
+| Rawaa | Integration draft, sketch and documentation review, reported | [Work card](https://trello.com/c/BVUaBM6f); [linked revision based on her original sketch](diagrams/rawaa-main-screen-uc01-review.svg); team approval pending. |
 
 ### Release checklist
 
