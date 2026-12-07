@@ -8,6 +8,19 @@
 **Submission:** Proposal, requirements and system design, 4 November 2026  
 **Lecturer decision:** Project approved, as reported by Usama Shmasneh. Usama also reports lecturer approval of the initial prototype using predefined diagnostic rules and repair solutions without an external or locally running AI model. The original approval date and any additional conditions have not been provided.
 
+## Contributors & Contributions (midterm review)
+
+These are attributed contributions reflected in the [current midterm review](docs/midterm/MIDTERM-REPORT-REVIEW.md#contribution-evidence-verify-before-release), not a final submission or implementation sign-off.
+
+| Contributor | Midterm evidence |
+| --- | --- |
+| Usama Shmasneh | Proposal/scope audit and package coordination; [approved proposal source](docs/midterm/PROPOSAL-REVIEW.md). |
+| Samy Mansour | Requirements, UC‑01 and use-case diagram; [merged PR #10](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/10). |
+| Ameen Abd Allader | Architecture, class-diagram sources and feasibility; [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), independent reviews pending. |
+| Shehab Shehab | Design decisions, alternatives and AI-use log; [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9), owner review pending. |
+| Yazan Ganem | UC‑01 sequence and acceptance traceability baseline; [original authored revision](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/49cef2cde117065e7eddc75800571eda22ed36cf). Separate review edits and unexecuted tests are tracked in the report. |
+| Rawaa Hagrs | Original main-screen concept and reported integration draft; [work card and approval record](https://trello.com/c/BVUaBM6f) and [approved sketch revision](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg). |
+
 ## Project overview
 
 Rivive Shield is a proposed learning and resilience-testing system for one isolated study-room booking application. It connects fault detection, evidence-based diagnosis using predefined rules, an explicitly approved repair and independent verification. Its intended users are the demonstration operator and course participants working with fictitious data.
