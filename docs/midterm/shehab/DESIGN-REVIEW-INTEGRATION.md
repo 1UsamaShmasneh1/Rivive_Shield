@@ -70,9 +70,10 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 - **Input Data Note:** Input categories have not yet been confirmed by Usama.
 
 ### 3.3 Rawaa (Items 1 & 2)
-- **AI Tool:** ChatGPT (`GPT-6.2` in the active session; earlier session versions: **Unknown / Unconfirmed**).
-- **Task & Outputs:** Assisted with main-screen UI sketch preparation, documentation alignment checks against P3-R2, report structure drafting, and Trello progress tracking.
-- **Human Verification & Scope Status:** Manually reviewed all documents and diagrams, and locally verified Proposal and P3 Design Status links using Visual Studio Code Markdown Preview. Final team review and approval remain pending; no new runtime tests were performed, and no unexecuted test results were claimed.
+- **AI Tool:** ChatGPT. Rawaa reported `GPT-6.2` for her active disclosure session; the exact model used to redesign this image is **Unknown / Unconfirmed**.
+- **Task & Outputs:** Rawaa used ChatGPT to redesign the main screen from an initial image supplied by Usama. [Rawaa’s original PNG](../diagrams/rawaa-main-screen-redesign-original.png) is retained as contribution evidence. She also reported P3-R2 documentation alignment, report-structure drafting, and Trello progress tracking.
+- **Human Verification & Scope Status:** Rawaa reported manually checking documents and diagrams and locally checking the Proposal and P3 Design Status links. Usama approved the [separate integrated SVG](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg); the PNG is not the approved sketch or a runtime screenshot. See [Rawaa’s own disclosure](https://trello.com/c/cJG1z0aR#action-6b09ef68bead7260a64e27ea) and [artifact provenance](https://trello.com/c/BVUaBM6f#action-6b171c5424df11c9534af4ee).
+- **Input Data Note:** The reference was project artwork supplied by Usama. Whether that source and the other materials used were public or fictitious is not independently confirmed.
 
 ### 3.4 Yazan (Review Items `6.1–6.3`)
 - **AI Tool:** AI assistant (specific tool and model version: **Unknown / Unrecorded**).
