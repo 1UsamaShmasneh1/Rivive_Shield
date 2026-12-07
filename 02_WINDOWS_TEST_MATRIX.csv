@@ -1,0 +1,27 @@
+ID,Test area,Store,Fixture/steps,Expected acceptance condition,Target,Execution status
+W01,Creation/open,Both,Fresh explicit initialization then OpenExisting,Schema/foreign keys valid; reopen complete records,Windows x64,NOT RUN
+W02,Missing file,Both,OpenExisting path does not exist,"Error, no file auto-created",Windows x64,NOT RUN
+W03,Corrupt file,Both,Truncated/invalid existing SQLite,"Fail closed, original bytes preserved",Windows x64,NOT RUN
+W04,Schema mismatch,Both,Unexpected/newer user_version/tables,Fail closed; no silent migration,Windows x64,NOT RUN
+W05,Booking idempotency,Booking,Same request ID and exact same payload twice,"Prior result, one booking",Windows x64,NOT RUN
+W06,Booking conflict ID,Booking,"Same request ID, changed payload",Reject without modifying existing data,Windows x64,NOT RUN
+W07,Overlap and adjacency,Booking,Same room overlap; adjacent intervals; two rooms,Overlap rejected; adjacency and independent rooms allowed,Windows x64,NOT RUN
+W08,Concurrent booking,Booking,Two separate processes create overlapping bookings,At most one committed success,Windows x64,NOT RUN
+W09,Busy timeout,Both,Independent writer lock held beyond reviewed bound,Bounded failure; no infinite retry,Windows x64,NOT RUN
+W10,Rollback,Both,Constraint violation after earlier writes within same transaction,No partial persisted booking/incident/history,Windows x64,NOT RUN
+W11,Crash before commit,Both,Kill owned test process pre-COMMIT,"Old committed state survives, no half-transaction",Windows x64,NOT RUN
+W12,Crash after commit,Both,Kill owned process post-confirmed COMMIT then reopen,Previously committed rows and history preserved,Windows x64,NOT RUN
+W13,Uncertain commit,Both,Fault-injected lost reply/ambiguous COMMIT result,No success/dispatch authorization or blind retry,Windows x64,NOT RUN
+W14,Incident save CAS,Incident,Two writers same expected version,Only one CAS succeeds; stale writer fails,Windows x64,NOT RUN
+W15,Version overflow,Incident,Version max and increment attempt,Reject; no wrapped version or partial writes,Windows x64,NOT RUN
+W16,One active incident,Incident,Concurrent creation for same target,One active incident enforced by approved rule,Windows x64,NOT RUN
+W17,Claim dispatch,Incident,Two workers claim exact Prepared attempt,Exactly one committed claim/authority,Windows x64,NOT RUN
+W18,Claim vs terminate,Incident,Concurrent claim and termination for same attempt,"Exclusive state, no unsafe invocation",Windows x64,NOT RUN
+W19,Blocked claim,Incident,"Stale, expired, claimed, terminated, uncertain or wrong-identity attempt",No dispatch permission,Windows x64,NOT RUN
+W20,Termination idempotency,Incident,Repeat same reason then different reason,Original receipt on exact repeat; conflict on changed reason,Windows x64,NOT RUN
+W21,Receipt/history,Incident,"Commit, reopen, validate SaveReceipt and history","Version, time, snapshot and record_history agree",Windows x64,NOT RUN
+W22,Malformed metadata,Incident,Malformed or oversized canonical JSON/IDs/enums,"Reject, preserve historical evidence",Windows x64,NOT RUN
+W23,History pagination,Incident,Query old snapshots with later terminations present,No retroactive changes to earlier history,Windows x64,NOT RUN
+W24,Retention,Both,Reopen after data retention boundary,No unapproved deletion/purge,Windows x64,NOT RUN
+W25,Cross-platform,Both,Repeat approved subset on actual macOS ARM64,"Independent platform-specific evidence, not inferred from Windows",macOS ARM64,NOT RUN
+W26,SQLite path alias,Both,Configure booking and incident DB to same resolved file,Reject alias; no cross-store contamination,Windows x64,NOT RUN
