@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="1280" height="755" viewBox="0 0 1280 755" font-family="DejaVu Sans,sans-serif">
+<title id="title">Rivive Shield — Main screen, UC-01 before approval</title>
+<desc id="desc">Recreated from Rawaa Hagrs’s main-screen concept. Fictional incident INC-0047 awaits exact Start plan approval. Stopped writers and read-only SQLite checks passed. Execution and independent verification have not begun. Earlier incident history is visually separate.</desc>
+<defs>
+<linearGradient id="back" x2="1" y2="1"><stop stop-color="#08101e"/><stop offset="1" stop-color="#141532"/></linearGradient>
+<linearGradient id="incident" x2="1" y2="1"><stop stop-color="#2a142d"/><stop offset=".48" stop-color="#16162d"/><stop offset="1" stop-color="#11172b"/></linearGradient>
+<linearGradient id="action"><stop stop-color="#6242c7"/><stop offset="1" stop-color="#7523bb"/></linearGradient>
+<linearGradient id="screen" x2="1" y2="1"><stop stop-color="#17163f"/><stop offset="1" stop-color="#2a102d"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="1280" height="755" rx="16" fill="url(#back)" stroke="none"/>
+<rect x="0" y="0" width="170" height="755" rx="14" fill="#0a1428" stroke="#202e4b"/>
+<g transform="translate(48 31)"><path d="M37 0 66 12v25q-2 28-29 41Q10 65 8 37V12z" fill="#101a36" stroke="#46b9f2" stroke-width="3"/><path d="M17 39h11l7-12 8 23 5-11h11" fill="none" stroke="#ff638d" stroke-width="3"/></g>
+<text x="64" y="130" fill="#62d8fa" font-size="22" font-weight="700">RS</text>
+<rect x="12" y="168" width="145" height="36" rx="8" fill="#462ca3" stroke="#7d5de0"/><text x="28" y="191" fill="#ffffff" font-size="14" font-weight="700">Main Screen</text><rect x="12" y="214" width="145" height="36" rx="8" fill="#101a30" stroke="none"/><text x="28" y="237" fill="#c8d3ea" font-size="14" font-weight="400">Applications</text><rect x="12" y="260" width="145" height="36" rx="8" fill="#101a30" stroke="none"/><text x="28" y="283" fill="#c8d3ea" font-size="14" font-weight="400">Incidents</text><rect x="12" y="306" width="145" height="36" rx="8" fill="#101a30" stroke="none"/><text x="28" y="329" fill="#c8d3ea" font-size="14" font-weight="400">History</text><rect x="12" y="352" width="145" height="36" rx="8" fill="#101a30" stroke="none"/><text x="28" y="375" fill="#c8d3ea" font-size="14" font-weight="400">Settings</text><rect x="12" y="398" width="145" height="36" rx="8" fill="#101a30" stroke="none"/><text x="28" y="421" fill="#c8d3ea" font-size="14" font-weight="400">About</text>
+<rect x="15" y="701" width="141" height="25" rx="12" fill="#2c2453" stroke="none"/><text x="26" y="718" fill="#b8a6ff" font-size="12" font-weight="700">DESIGN PREVIEW</text>
+<text x="190" y="43" fill="#edf2ff" font-size="29" font-weight="700">Rivive</text><text x="302" y="43" fill="#aa79ff" font-size="29" font-weight="700">Shield</text>
+<text x="190" y="68" fill="#bac5e3" font-size="15" font-weight="400">Core-controlled incident recovery</text>
+<rect x="1044" y="31" width="198" height="25" rx="12" fill="#12372f" stroke="none"/><text x="1055" y="48" fill="#77f6cd" font-size="12" font-weight="700">ORCHESTRATOR ONLINE</text>
+<rect x="189" y="89" width="1069" height="366" rx="13" fill="url(#incident)" stroke="#ee487b"/>
+<rect x="190" y="90" width="1067" height="44" rx="12" fill="#351730" stroke="none"/>
+<text x="207" y="120" fill="#fff2f8" font-size="21" font-weight="700">Incident Panel</text><text x="385" y="120" fill="#e3bdd8" font-size="14" font-weight="400">Current incident and recovery</text>
+<rect x="1078" y="100" width="157" height="25" rx="12" fill="#94274c" stroke="none"/><text x="1089" y="117" fill="#ffdbe6" font-size="12" font-weight="700">CURRENT INCIDENT</text>
+<g transform="translate(225 180)">
+<ellipse cx="93" cy="149" rx="98" ry="24" fill="#591d42" stroke="#ff5c8f" stroke-width="2"/>
+<ellipse cx="93" cy="149" rx="81" ry="15" fill="none" stroke="#9e426f" stroke-width="1.2"/>
+<path d="M21 6 144 0l19 109-126 10Z" fill="url(#screen)" stroke="#ad7cff" stroke-width="2.5"/>
+<path d="m37 119 126-10 31 20-129 12Z" fill="#633258" stroke="#c477a5" stroke-width="2"/>
+<path d="m94 26 33 49H62Z" fill="#8a2852" stroke="#ff82a4" stroke-width="3" stroke-linejoin="round"/>
+<path d="M94 42v15" stroke="#fff2fa" stroke-width="3" stroke-linecap="round"/>
+<circle cx="94" cy="64" r="2" fill="#fff2fa"/>
+</g>
+<path d="M435 149v237" stroke="#5d4569"/>
+<text x="455" y="166" fill="#ffffff" font-size="24" font-weight="700">Owned booking service unavailable</text>
+<text x="455" y="191" fill="#c2cbe3" font-size="15" font-weight="400">Study-room Booking • lab target booking-lab-01</text>
+<rect x="455" y="204" width="105" height="25" rx="12" fill="#262a51" stroke="none"/><text x="466" y="221" fill="#cbd5ff" font-size="12" font-weight="700">INC-0047</text>
+<text x="578" y="221" fill="#d3d9ea" font-size="13" font-weight="400">Detected 14:26:31</text>
+<rect x="970" y="204" width="266" height="25" rx="12" fill="#812c4f" stroke="none"/><text x="981" y="221" fill="#ffffff" font-size="12" font-weight="700">AWAITING APPROVAL · PLAN ST-047</text>
+<rect x="455" y="245" width="250" height="120" rx="10" fill="#151e37" stroke="#343454"/><text x="469" y="270" fill="#f4efff" font-size="15" font-weight="700">Evidence · read-only</text><text x="469" y="295" fill="#b9c7e3" font-size="13" font-weight="400">All writers stopped (gen. 104).</text><text x="469" y="315" fill="#b9c7e3" font-size="13" font-weight="400">SQLite check passed after stop,</text><text x="469" y="335" fill="#b9c7e3" font-size="13" font-weight="400">bound to stopped generation 104.</text>
+<rect x="714" y="245" width="257" height="120" rx="10" fill="#151e37" stroke="#343454"/><text x="728" y="270" fill="#f4efff" font-size="15" font-weight="700">Exact recovery · START</text><text x="728" y="295" fill="#b9c7e3" font-size="13" font-weight="400">Fresh plan ST-047.</text><text x="728" y="315" fill="#b9c7e3" font-size="13" font-weight="400">Start booking-lab-01 only.</text><text x="728" y="335" fill="#b9c7e3" font-size="13" font-weight="400">Approval applies to this plan.</text>
+<rect x="980" y="245" width="257" height="120" rx="10" fill="#151e37" stroke="#343454"/><text x="994" y="270" fill="#f4efff" font-size="15" font-weight="700">Independent verification</text><text x="994" y="295" fill="#b9c7e3" font-size="13" font-weight="400">Not started; no execution yet.</text><text x="994" y="315" fill="#b9c7e3" font-size="13" font-weight="400">After Start: check new process,</text><text x="994" y="335" fill="#b9c7e3" font-size="13" font-weight="400">functional behavior and evidence.</text>
+<text x="455" y="385" fill="#dfc1d9" font-size="12" font-weight="400">Force-stop is not part of this plan. If needed, it requires its own plan and separate approval.</text>
+<text x="455" y="407" fill="#d1ddf2" font-size="12" font-weight="400">On approval: revalidate and atomically claim ST-047 once before Start.</text>
+<rect x="899" y="401" width="105" height="36" rx="8" fill="#182139" stroke="#6882a0"/><text x="921" y="424" fill="#ecf1f9" font-size="14" font-weight="700">Decline</text>
+<rect x="1014" y="401" width="223" height="36" rx="8" fill="url(#action)" stroke="#b395ff"/><text x="1027" y="424" fill="white" font-size="13" font-weight="700">Approve Start plan ST-047</text>
+<rect x="189" y="470" width="253" height="236" rx="12" fill="#101b31" stroke="#527ee7"/><text x="205" y="498" fill="#f1f3ff" font-size="19" font-weight="700">Application Panel</text><text x="205" y="520" fill="#a9badd" font-size="13" font-weight="400">Selected owned application</text>
+<rect x="205" y="539" width="220" height="25" rx="12" fill="#2a2a5a" stroke="none"/><text x="216" y="556" fill="#f0eaff" font-size="12" font-weight="700">STUDY-ROOM BOOKING</text>
+<text x="206" y="593" fill="#cbd7ec" font-size="14" font-weight="400">Target: booking-lab-01</text><text x="206" y="619" fill="#cbd7ec" font-size="14" font-weight="400">Type: Lab booking service</text><text x="206" y="645" fill="#cbd7ec" font-size="14" font-weight="400">Monitoring: Active</text><text x="206" y="671" fill="#cbd7ec" font-size="14" font-weight="400">Health: Unavailable</text>
+<rect x="454" y="470" width="303" height="236" rx="12" fill="#101b31" stroke="#815cf0"/><text x="470" y="498" fill="#f1f3ff" font-size="19" font-weight="700">Activity Panel</text><text x="470" y="520" fill="#a9badd" font-size="13" font-weight="400">Current incident only · INC-0047</text>
+<text x="470" y="550" fill="#dce2f7" font-size="12" font-weight="400">14:26:31  Incident detected</text><text x="470" y="577" fill="#dce2f7" font-size="12" font-weight="400">14:26:38  Writers confirmed stopped</text><text x="470" y="604" fill="#dce2f7" font-size="12" font-weight="400">14:26:41  Read-only SQLite check passed</text><text x="470" y="631" fill="#dce2f7" font-size="12" font-weight="400">14:26:45  Fresh Start plan prepared</text><text x="470" y="658" fill="#dce2f7" font-size="12" font-weight="400">Now          Awaiting operator approval</text>
+<rect x="769" y="470" width="489" height="236" rx="12" fill="#101b31" stroke="#4f8add"/><text x="785" y="498" fill="#f1f3ff" font-size="19" font-weight="700">History Panel</text><text x="785" y="520" fill="#a9badd" font-size="13" font-weight="400">Earlier incidents only · no current incident</text>
+<rect x="785" y="535" width="457" height="26" rx="5" fill="#1e2b4b" stroke="none"/>
+<text x="800" y="553" fill="#b7c8eb" font-size="12" font-weight="700">Incident</text><text x="907" y="553" fill="#b7c8eb" font-size="12" font-weight="700">Prior outcome</text><text x="1087" y="553" fill="#b7c8eb" font-size="12" font-weight="700">Final evidence</text>
+<rect x="785" y="565" width="457" height="27" rx="5" fill="#14213a" stroke="none"/><text x="800" y="583" fill="#e7edff" font-size="12" font-weight="400">INC-0046</text><text x="907" y="583" fill="#8cf2c7" font-size="12" font-weight="400">Recovered</text><text x="1087" y="583" fill="#e7edff" font-size="12" font-weight="400">Verified + persisted</text><rect x="785" y="596" width="457" height="27" rx="5" fill="#1c2844" stroke="none"/><text x="800" y="614" fill="#e7edff" font-size="12" font-weight="400">INC-0045</text><text x="907" y="614" fill="#daceed" font-size="12" font-weight="400">Declined</text><text x="1087" y="614" fill="#e7edff" font-size="12" font-weight="400">Closure persisted</text><rect x="785" y="627" width="457" height="27" rx="5" fill="#14213a" stroke="none"/><text x="800" y="645" fill="#e7edff" font-size="12" font-weight="400">INC-0044</text><text x="907" y="645" fill="#daceed" font-size="12" font-weight="400">NeedsReview</text><text x="1087" y="645" fill="#e7edff" font-size="12" font-weight="400">Inconclusive</text>
+<text x="785" y="685" fill="#c4d1e8" font-size="11" font-weight="400">Recovered only after independent verification and confirmed persistence.</text>
+<text x="190" y="733" fill="#afbee3" font-size="12" font-weight="400">Original screen concept: Rawaa Hagrs  •  Editable UC-01 review revision  •  Fictional labels; design evidence only</text>
+</svg>
