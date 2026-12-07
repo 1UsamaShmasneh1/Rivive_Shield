@@ -12,7 +12,7 @@ The first version is a Windows x64 lab demonstration using fictitious data. It u
 
 Manual diagnosis is simpler but harder to audit consistently. General monitoring can flag symptoms, but does not by itself enforce an exact reviewed recovery plan. The chosen design makes boundaries and outcomes visible. Planned evaluation: at least ten lab runs as a target, with no unauthorized or duplicate action and no loss of valid fixture data. These are goals, not observed results. Open questions: who runs each case, the actual evaluation date, usability of the operator screen, and future hosting/measurement safeguards.
 
-- **Proposal source:** [17 November baseline](../01-proposal-updated-2026-11-17.md). Final proposal revision, adoption of review findings and verified **maximum three pages** remain open.
+- **Proposal:** [7 December final-review candidate](PROPOSAL-REVIEW.md) (nine criteria; exported PDF: 3 pages). Exact approval is pending. The [17 November baseline](../01-proposal-updated-2026-11-17.md) remains available for provenance.
 - **Feasibility:** [Ameen's pinned evidence and limits](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/FEASIBILITY_EVIDENCE_AND_LIMITS.md). Historical syntax/tooling checks do not establish integrated acceptance.
 - **Proposal ownership:** [Usama's checklist](https://trello.com/c/bqeA0FRK). Use the recorded forum/lecturer evidence rather than inferring approval of this new draft.
 
@@ -40,6 +40,11 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 - Class views (pinned review sources): [Booking](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/booking_exact.svg), [Incident](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/incident_exact.svg), [Monitor](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/monitor_exact.svg), [Process](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/process_exact.svg), [Recovery](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/recovery_exact.svg), [UI](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/ui_exact.svg), [Value types](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/5cfc96c/diagrams/rendered/values_exact.svg).
 - [Design alternatives and actual AI-use log (PR #9, review pending)](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/7412e13/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md).
 - **Main-screen sketch approval: open.** Work reference to compare with the source: *Target status and incident list* → *read-only evidence* → *proposed exact action and decision* → *independent result and incident history*. These labels are a review aid, not an approved replacement for Rawaa's sketch. See [Rawaa's integration card](https://trello.com/c/BVUaBM6f).
+
+### Technical review evidence
+
+- **PR #8:** All seven PlantUML sources and the exact catalog, behavior gates and C++ header at `5cfc96c` match the corresponding Git blob IDs at adopted P3-R2 `2f9267f` (10/10). This proves source identity. It does not prove rendered relationship fidelity or constitute a formal independent approval. Inspect renderings against PlantUML and the applicable cardinalities before final sign-off.
+- **PR #9:** Preserve the Repository Pattern and explicit state machine. In the final design record, qualify deterministic outputs by identical evidence, rule version, plan inputs and evaluation context; avoid claiming measured sub-millisecond performance absent measurements (local rules avoid remote inference latency); say *development-time AI assistance outside the running product*, not *offline AI assistance*, because the log includes web tools. No formal approval was recorded on the exact PR revision at the time of review.
 
 ### Contribution evidence (verify before release)
 
