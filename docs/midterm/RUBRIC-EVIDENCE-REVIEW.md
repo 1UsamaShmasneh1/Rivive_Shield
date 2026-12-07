@@ -12,7 +12,7 @@ The proposal is the owner-approved two-page PDF backed by the [pinned source](ht
 | 2. Proposed solution | [§2](PROPOSAL-REVIEW.md#2-proposed-solution) | Controlled lab controller, bounded diagnosis, explicit action approval and independent verification; the proposal can evolve. |
 | 3. Users and stakeholders | [§3](PROPOSAL-REVIEW.md#3-users-and-stakeholders) | Identifies the operator, booking user, team and lecturer and what each needs. |
 | 4. Current approach and alternatives | [§4](PROPOSAL-REVIEW.md#4-current-approach-and-alternatives) | Compares manual handling and monitoring/alerting; articulates a reason to switch in a small lab without claiming usability has been proven. |
-| 5. Goal, objectives and measures | [§5](PROPOSAL-REVIEW.md#5-goal-objectives-and-measures) | Specifies 10 planned integrated runs and three zero-event targets; past preparation target is not an integrated evaluation deadline. Execution date and ownership are not confirmed. |
+| 5. Goal, objectives and measures | [§5](PROPOSAL-REVIEW.md#5-goal-objectives-and-measures) | Specifies at least 10 planned runs and three zero-event targets. See the [proposed internal evaluation checkpoint](#proposed-internal-evaluation-checkpoint) below; operators and run availability are not confirmed. |
 | 6. First version and boundaries | [§6](PROPOSAL-REVIEW.md#6-first-version-and-boundaries) | Identifies MVP hypothesis, Windows x64 local scope, operator walkthrough, and separate deferred/excluded features. |
 | 7. Feasibility, constraints and risks | [§7](PROPOSAL-REVIEW.md#7-feasibility-constraints-and-risks) | Historical tooling and isolated checks, constraints and mitigations; integrated results and a new effort/budget estimate are not asserted. |
 | 8. Value and AI | [§8](PROPOSAL-REVIEW.md#8-value-and-ai) | Educational noncommercial value; distinguishes development-time tools from the no-runtime-AI MVP and reserves evaluation of future AI. |
@@ -29,6 +29,17 @@ The proposal is the owner-approved two-page PDF backed by the [pinned source](ht
 | Design rationale and AI-use evidence | [Integrated decisions, patterns and AI-use log](shehab/DESIGN-REVIEW-INTEGRATION.md); [Shehab’s PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9) | Obtain Usama’s review of exact PR #9 head `7412e13`; confirm actual tools/models and human-review records with contributors. Do not add guessed versions or unsupported claims of performance, privacy or cost. |
 | Sketch and contribution attribution | [Approved exact sketch](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg); [approval and current cover on Rawaa’s card](https://trello.com/c/BVUaBM6f); [six-person evidence table](MIDTERM-REPORT-REVIEW.md#contribution-evidence-verify-before-release); [current allocation](../../README.md#approved-team-responsibilities) | The owner approved the specific sketch, not the entire report. Validate each actual contributor against their evidence; attribution does not reassign tasks. |
 | Individual submission | [Master workflow and announced deadline](https://trello.com/c/89GvPD42) | Freeze one full 40-character SHA after review. Every contributing student uploads their own short file and retains their receipt. No final SHA or receipts have been verified here. |
+
+## Proposed internal evaluation checkpoint
+
+**Target: 15 January 2027, before the reported final deadline of 18 January.** The three-day buffer is for fixing and documenting results if the integrated Windows build is ready. This is an internal planning target for team review, not a lecturer-set practical assessment, confirmed run date or change to the two-page approved proposal.
+
+- **Outcome:** Show that the Windows x64 booking target and recovery controller preserve safe operator-approved operation across at least 10 integrated runs with fictitious fixtures.
+- **Coverage:** 2 normal/no-action, 3 owned-target allowed-recovery, 3 ambiguous or failed verification, and 2 duplicate-request or uncertain-persistence cases. Map each run to a specific [planned acceptance procedure](../../RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md).
+- **Measures fixed before testing:** 0 unauthorized state changes, 0 duplicated recovery actions, and 0 valid fixture records lost. Do not count an inconclusive outcome as a pass. Record Windows build, exact Git SHA, case ID, operator/reviewer, expected/actual results and evidence links.
+- **Readiness:** An integrated testable build and agreed operators are prerequisites. If they are missing, report the evaluation as not run and revise the internal target before presenting results.
+
+**Status:** Planned / Not Run. This does not require any coding or runtime evidence to be claimed in the midterm.
 
 ## Individual handoff · fill only after the candidate is frozen
 
