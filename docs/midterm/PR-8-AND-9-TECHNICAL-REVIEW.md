@@ -23,14 +23,13 @@ No missing nodes or literal member rows were found. The nine generalizations and
 
 ## PR #9 — design rationale and AI-use log
 
-[Exact PR head `7412e13`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7412e13c06c175bec29077a65d8221642b851bbf) · [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9). The Repository Pattern and explicit incident-state design are consistent with the adopted architecture. The original PR still says “sub-millisecond”, “zero-cost/offline” and implies identical evidence alone guarantees identical evaluation. Those are not supported. Use the [review integration copy](shehab/DESIGN-REVIEW-INTEGRATION.md) as the basis for a corrected revision:
+[Exact PR head `7412e13`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7412e13c06c175bec29077a65d8221642b851bbf) · [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9). The Repository Pattern and explicit incident-state design are consistent with the adopted architecture. The [review integration copy](shehab/DESIGN-REVIEW-INTEGRATION.md) preserves the PR's original speed and cost wording as the owner's chosen design rationale; it is not measured evidence. Earlier wording recommendations on these claims are superseded.
 
-1. State that local rules avoid a runtime AI service and remote inference delays; no latency benchmark or total cost is established.
-2. Describe reproducibility under the same evidence, ruleset version, plan inputs and evaluation context, including time where relevant.
-3. Keep development-tool use distinct from no runtime AI. Treat hosted provider connectivity/token charges separately from local inference hardware and operating costs.
-4. Preserve exact operator approval and ownership gates and label RS-25 as not runtime-verified. Confirm the documented tool use with the named contributors instead of guessing models or versions.
+1. Describe reproducibility under the same evidence, ruleset version, plan inputs and evaluation context, including time where relevant.
+2. Keep development-tool use distinct from the absence of runtime AI. Confirm actual tool use, human-review evidence and input categories with contributors rather than guessing.
+3. Preserve operator approval and ownership gates and label RS-25 as not runtime-verified.
 
-**Recommendation:** corrections required on the original PR before formal acceptance; neither the integration copy nor this audit is a recorded approval. No formal GitHub review was submitted at `7412e13`.
+**Review status:** Formal acceptance remains pending. No GitHub review was submitted at `7412e13`.
 
 ## Closeout order
 

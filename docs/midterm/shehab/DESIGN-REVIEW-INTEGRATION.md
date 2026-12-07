@@ -26,12 +26,14 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 | :--- | :--- | :--- |
 | **Determinism & Auditability** | **Auditable by design.** Given identical typed evidence, rule version, plan inputs and evaluation context (including time when relevant), the same evaluation is expected to produce the same diagnosis and rule audit. Record those inputs when comparing results. | **Low.** Probabilistic token generation can yield inconsistent plans across identical inputs and complicates strict audit trails. |
 | **Safety & Boundary Enforcement** | **Strict.** Enforces compile-time `ActionId` bounds, strict target ownership (`ProcessIdentity`), and mandatory operator `Approval::matches` gates; escalates inconclusive inputs to `NeedsReview`. | **Risk-Prone.** Susceptible to hallucinated commands, unowned PID targeting, or bypassing multi-step verification gates (`DatabaseCheck` before restart). |
-| **Runtime AI dependencies and operating cost** | **No runtime AI service dependency.** Compiled C++ rules need no AI API credentials or inference subscription. Normal lab network and operating costs are outside this comparison. | **Degraded / Costly.** Requires external API connectivity (violating offline resilience) or heavy local GPU/RAM overhead and recurring token costs. |
-| **Latency & Failure Recovery Speed** | **Avoids remote inference latency.** Rule evaluation is local. End-to-end diagnosis and recovery timings have not been measured at this stage. | **Additional inference latency and failure modes.** A remote model adds request/response latency and may be unavailable during network failures; no timing comparison was measured. |
+| **Offline & Zero-Cost Operation** | **Guaranteed.** Runs 100% locally in native C++ with zero network dependencies, API keys, or paid subscriptions. | **Degraded / Costly.** Requires external API connectivity (violating offline resilience) or heavy local GPU/RAM overhead and recurring token costs. |
+| **Latency & Failure Recovery Speed** | **Sub-millisecond.** Immediate rule evaluation during active service outages without network timeouts. | **High Latency (seconds).** Inference delays and network timeouts risk compounding downtime during critical loopback failures. |
 | **Extensibility & Rule Updates** | **Controlled (Trade-off).** Adding new fault patterns requires C++ code changes, peer review, and recompilation. | **Flexible.** Can adapt to novel or unstructured log descriptions via prompt updates without recompilation. |
 
+> The original speed and cost wording is retained as design rationale, not as evidence of measured performance or cost.
+
 ### Selection Justification
-**Option A** was selected because Rivive Shield is a safety-critical local supervision and recovery supervisor where false-positive process termination or unverified SQLite writes can corrupt active booking state. Option A uses deterministic local decision rules under fixed inputs, needs no runtime AI service, and follows the P3-R2 operator-approval design, accepting the trade-off that novel/ambiguous faults are safely escalated to `IncidentStatus::NeedsReview` rather than handled autonomously.
+**Option A** was selected because Rivive Shield is a safety-critical local supervision and recovery supervisor where false-positive process termination or unverified SQLite writes can corrupt active booking state. Option A uses deterministic local decision rules under fixed inputs, retains the original zero-cost/offline design rationale, and follows the P3-R2 operator-approval design, accepting the trade-off that novel/ambiguous faults are safely escalated to `IncidentStatus::NeedsReview` rather than handled autonomously.
 
 ---
 
@@ -63,8 +65,9 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 
 ### 3.2 Usama Shamasneh (`RS-07` Item 5)
 - **AI Tool:** ChatGPT by OpenAI (specific model version: **Unknown / Unrecorded**).
-- **Task & Outputs:** Assisted in preparing Windows test commands and interpreting outputs for `RS-07` Item 5.
-- **Human Verification & Scope Status:** Executed test steps locally and manually verified PowerShell outputs: `10/10` attempts passed for `Complete`, `Delayed Split`, and `Incomplete` (where pass means no complete response was recorded). The `32 KiB` attempt that stalled at `WAIT_READY` was explicitly recorded as **inconclusive**, separate from successful runs.
+- **Task & Outputs:** Usama reports that he used ChatGPT to complete project tasks and prepare documentation faster. A documented example is preparing Windows test commands and interpreting outputs for `RS-07` Item 5.
+- **Human Verification & Scope Status:** Executed test steps locally and manually verified PowerShell outputs: `10/10` attempts passed for `Complete`, `Delayed Split`, and `Incomplete` (where pass means no complete response was recorded). The `32 KiB` attempt that stalled at `WAIT_READY` was explicitly recorded as **inconclusive**, separate from successful runs. Usama reports personally reviewing the project from the original idea through the work completed so far. This does not constitute final approval of an exact submission commit.
+- **Input Data Note:** Input categories have not yet been confirmed by Usama.
 
 ### 3.3 Rawaa (Items 1 & 2)
 - **AI Tool:** ChatGPT (`GPT-6.2` in the active session; earlier session versions: **Unknown / Unconfirmed**).
@@ -91,6 +94,6 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 
 ## 4. Privacy Boundary, Tool Accessibility & Product Architecture Compliance
 
-- **Strict Privacy & Data Boundary:** Only fictitious test scenarios, public documentation, and approved project specification artifacts were shared with AI assistants. Zero personal data, university/college credentials, private student records, or repository secrets were entered into any AI tool.
+- **Strict Privacy & Data Boundary:** For the submission, use only fictitious scenarios and public information as AI inputs. Never share personal or college information, credentials, private student records, or repository secrets. Individual statements above are contributor reports; the team-wide input audit remains incomplete.
 - **Free / Equivalent Tool Path Confirmation:** No paid AI subscriptions or proprietary paid tools are required to reproduce, review, or verify any deliverable in this submission. All documentation drafting, Markdown verification, and diagram checks can be performed using free web tiers or standard open-source/local tools (e.g., Visual Studio Code, PlantUML, and Git).
 - **Development Assistance vs. Rule-Based Product:** All AI tools documented in Section 3 were used strictly as **development-time drafting and verification aids outside the running product**. Per the approved P3-R2 architecture (`p3_draft.hpp`), the Rivive Shield software product itself contains **zero runtime AI or LLM components** and relies exclusively on deterministic, compiled C++ rules and explicit operator approvals.
