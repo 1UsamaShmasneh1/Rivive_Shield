@@ -57,7 +57,7 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 | Ameen | Architecture, class sources and feasibility | [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), exact independent review open. |
 | Shehab | Design decisions, alternatives and AI-use log | [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9), exact owner review open. |
 | Yazan | UC-01 sequence and acceptance traceability baseline | [49cef2c](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/49cef2cde117065e7eddc75800571eda22ed36cf); repaired source and procedures in this branch are separate review edits. |
-| Rawaa | Integration draft, sketch and documentation review, reported | [Work card](https://trello.com/c/BVUaBM6f); [the exact revision based on her original concept](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) was approved by Usama. Final report approval remains open. |
+| Rawaa | ChatGPT-assisted main-screen redesign from a reference supplied by Usama; local report integration and documentation review reported separately | [Rawaa’s redesign](diagrams/rawaa-main-screen-redesign-original.png) · [Trello evidence](https://trello.com/c/BVUaBM6f#action-6b171545a879e1a4a0a73ec5). Usama integrated and approved the separate [editable SVG](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg). The PNG is historical design evidence; the approved SVG remains the submission sketch. |
 
 ### Release checklist
 
