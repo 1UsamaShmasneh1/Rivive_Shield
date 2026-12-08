@@ -23,5 +23,5 @@ W21,Receipt/history,Incident,"Commit, reopen, validate SaveReceipt and history",
 W22,Malformed metadata,Incident,Malformed or oversized canonical JSON/IDs/enums,"Reject, preserve historical evidence",Windows x64,NOT RUN
 W23,History pagination,Incident,Query old snapshots with later terminations present,No retroactive changes to earlier history,Windows x64,NOT RUN
 W24,Retention,Both,Reopen after data retention boundary,No unapproved deletion/purge,Windows x64,NOT RUN
-W25,Cross-platform,Both,Repeat approved subset on actual macOS ARM64,"Independent platform-specific evidence, not inferred from Windows",macOS ARM64,NOT RUN
+W25,Cross-platform,Both,Repeat approved subset on actual macOS ARM64,"Independent platform-specific evidence, not inferred from Windows",macOS ARM64,NOT RUN - OUTSIDE CURRENT WINDOWS X64 SCOPE
 W26,SQLite path alias,Both,Configure booking and incident DB to same resolved file,Reject alias; no cross-store contamination,Windows x64,NOT RUN

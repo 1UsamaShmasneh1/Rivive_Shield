@@ -1,18 +1,18 @@
 # RS-24 — Pre-coding SQLite schema and durability review proposal
 
-**Owner:** Ameen  | **Reviewer:** Shehab  | **Status:** PROPOSED / REVIEW REQUIRED — NOT APPROVED OR IMPLEMENTED
+**Owner:** Ameen  | **Reviewer:** Shehab  | **Status:** PRE-CODING REVIEW PASSED WITH CLARIFICATIONS — NOT IMPLEMENTED OR ACCEPTED
 
-**Source:** `Rivive_Shield-main (1).zip` supplied for this review, not a pinned Git history checkout. Use adopted P3-R2 / commit `2f9267f` to confirm exact declarations before coding. The comments in bundled `p3_draft.hpp` and SQL files say candidate/draft; their labels alone do not override the separate review decisions.
+**Sources:** [Original proposal and matrix](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/3766519e7d27b9bc109a2e58b96d5fdfba52e5dd); adopted P3-R2 declarations at `2f9267f`; [independent pre-coding decision](https://trello.com/c/vxp2NJIv#action-6b16c9c6b0af3c4b1288cde9). This is a design decision record; it does not change the SQL or C++ sources.
 
 ## 1. Existing artifacts: reuse, do not silently adopt
 
-- `docs/design-proposals/Rivive_Shield_UML_Proposal_P3/schemas/booking_proposed.sql`: `rooms`, `bookings`, `booking_intervals` and overlap-prevention trigger, with request ID as unique booking key. Explicitly states **fresh test DB only; no migration or runtime PRAGMA policy**.
+- `docs/design-proposals/Rivive_Shield_UML_Proposal_P3/schemas/booking_proposed.sql`: two v1 tables, `rooms` and `bookings`; `booking_intervals` is a non-unique index on `bookings(room_id, starts_at_ms, ends_at_ms)`, not a third table. The overlap-prevention trigger remains in the proposal, with request ID as unique booking key. Explicitly states **fresh test DB only; no migration or runtime PRAGMA policy**.
 - `.../schemas/incident_proposed.sql`: incident aggregate normalization, guard triggers, and immutable evidence/history, including `prepared_attempt_terminations`, claim and CAS protections. Explicitly states **review candidate, not an approved schema/migration**.
 - `.../contracts/p3_draft.hpp` plus `docs/EXACT_CATALOG.md`: exact public methods for the two repositories; `SqliteConfiguration` has `databasePath`, `busyTimeout`, `openMode`. Do not add project classes, API signatures, hidden fields, or new relationships.
 - `.../docs/BOOKING_HTTP_CONTRACT.md` and `docs/BEHAVIOR_AND_GATES.md` define booking and incident behavior. Schema triggers alone do not certify application logic.
 - `.../checks/check_booking_schema.py` and `check_incident_schema.py` are limited smoke checks, **not** Windows x64 crash/concurrency/acceptance evidence.
 
-## 2. Storage boundaries and serialization (review candidates)
+## 2. Storage boundaries and serialization (v1 design baseline)
 
 | Store | Tables from existing proposal | Serialization and invariants |
 |---|---|---|
@@ -21,23 +21,23 @@
 
 Propose **two distinct canonical database paths** and reject aliases pointing to the same underlying file. Treat SQLite integer time/ID conversion, canonical JSON, enum encoding, overflow bounds and corrupted input as reviewed codec policy; this file does **not** approve a new C++ API or codec class. No raw HTTP payload/body persistence. No cross-file atomicity claims.
 
-## 3. SQLite configuration for Shehab/Usama to decide BEFORE implementation
+## 3. Reviewed SQLite configuration
 
-**Proposal only (values not yet approved):**
+**Pre-coding design decisions; runtime readback is still required:**
 - `PRAGMA foreign_keys=ON` on **every** connection; confirm it reads back as 1, before any transaction.
-- `PRAGMA journal_mode=WAL` **proposal** on locally owned, writable files; verify returned journal mode. If unsupported, fail setup instead of silently downgrading. Preserve `-wal` / `-shm` files, never manually delete them.
-- `PRAGMA synchronous=FULL` **proposal** for durability-sensitive incident/booking commits; confirm value on each open. This cannot prove universal power-loss durability.
-- `busy_timeout=2000 ms` **proposed default**; respect reviewed `SqliteConfiguration.busyTimeout`, reject negative/unbounded values and use bounded handling. Do not spin/retry uncertain commit or OS actions.
-- `BEGIN IMMEDIATE` **proposed** for booking create/overlap/idempotency, incident aggregate save/CAS, claimDispatch and terminatePreparedAttempt. Use `COMMIT` success as sole criterion to return successful receipt or dispatch authority. On precommit failure explicitly rollback if active; on ambiguous COMMIT do not report success or dispatch/replay.
+- `PRAGMA journal_mode=WAL` on locally owned, writable files; verify returned journal mode. If unsupported, fail setup instead of silently downgrading. Preserve `-wal` / `-shm` files, never manually delete them.
+- `PRAGMA synchronous=FULL` for durability-sensitive incident/booking commits; confirm value on each open. This cannot prove universal power-loss durability.
+- `busy_timeout=2000 ms` **default where applicable**; respect reviewed `SqliteConfiguration.busyTimeout`, reject negative/unbounded values and use bounded handling. Do not spin/retry uncertain commit or OS actions.
+- `BEGIN IMMEDIATE` for booking create/overlap/idempotency, incident aggregate save/CAS, claimDispatch and terminatePreparedAttempt. Use `COMMIT` success as sole criterion to return successful receipt or dispatch authority. On precommit failure explicitly rollback if active; on ambiguous COMMIT do not report success or dispatch/replay.
 - **OpenExisting:** fails when missing or invalid, never CREATE. **InitializeNew:** explicit first setup only, fails if file exists; never overwrite corrupted DB. Prevent booking path = incident path, including path aliases.
-- No accepted page-cache size, checkpoint scheduling, backup method, SQLite amalgamation version, portability of WAL on network FS, or numeric retry count is established by these candidates. Record them as decisions rather than pretending they are fixed.
+- Page-cache size, checkpoint scheduling, backup method, network filesystem support, and any numeric retry limit are not established. The checked upstream source pin is below; it is not a record of what the project currently links.
 
-## 4. Migration/version and retention policy: proposed review gates
+## 4. Reviewed migration, version, and retention policy
 
-- Proposed `PRAGMA user_version = 1` on newly initialized databases, written atomically together with creation of the reviewed v1 schema. Determine current `user_version` and compatible schema before normal operations.
+- Use `PRAGMA user_version = 1` on newly initialized databases, written atomically together with creation of the reviewed v1 schema. Determine current `user_version` and compatible schema before normal operations.
 - **No automatic migration for unknown legacy DBs** until independently reviewed version-to-version scripts, backup/restore and crash tests exist. Unknown/newer/corrupt version -> fail closed and preserve the file; no silent recreation.
 - Proposed migration workflow when approved: copy/test fixture in isolated temp path; exclusive maintenance window; verify no concurrent writers; transactionally apply reviewed migration; validate `foreign_key_check`, `integrity_check` and compatibility; commit before reopening. Backup/rollback and `user_version` consistency must be tested. Migrations may need WAL checkpoint policy review.
-- Proposed retention: **no automatic deletion/purging in this milestone** for incident/event/attempt/audit and booking rows; preserves evidence and idempotency. Any later cleanup/export/retention window needs explicit reviewed policy. Distinguish immutable business evidence from storage-lifetime policy and privacy requirements; protect local files and logs.
+- Retention: **no automatic deletion/purging in this milestone** for incident/event/attempt/audit and booking rows; preserves evidence and idempotency. Any later cleanup/export/retention window needs explicit reviewed policy. Distinguish immutable business evidence from storage-lifetime policy and privacy requirements; protect local files and logs.
 
 ## 5. Required transaction algorithms (semantic design, not implementation)
 
@@ -63,14 +63,18 @@ Propose **two distinct canonical database paths** and reject aliases pointing to
 | Receipt readback | re-open to verify SaveReceipt record version/history, persisted claim and termination; fail on missing/mismatched history |
 | Migration/retention | version mismatch fails closed until separate migration accepted; no unapproved purge |
 
-Record Windows x64 compiler/OS/SQLite build+digest, exact test sources, commands, logs, result and revision. Separately repeat supported macOS checks on actual Mac later; do not mark historic feasibility as native integrated acceptance. Power-loss durability is NOT proven by controlled process-kill tests.
+Record Windows x64 compiler/OS/SQLite build+digest, exact test sources, commands, logs, result and revision. Current acceptance scope: Windows x64 cases W01–W24 and W26. Keep macOS ARM64 W25 in the matrix as `NOT RUN — OUTSIDE CURRENT WINDOWS X64 SCOPE`; no Mac pass is inferred or required for the Windows-only acceptance. Power-loss durability is NOT proven by controlled process-kill tests.
 
-## 7. Explicit questions for reviewer decision
+## 7. Verified upstream SQLite source pin
 
-1. Are the **existing proposed SQL schemas** accepted as v1 design input, or what exact reviewed SQL change is required? (The incident SQL has storage-only metadata such as `target_key`; ensure canonical mapping without adding unapproved C++ fields.)
-2. Approve/modify proposed `WAL`, `FULL`, `2000ms`, `BEGIN IMMEDIATE`, FK verification, and file-open rules on both Windows/macOS; determine fixed SQLite source version and WAL checkpoint policy.
-3. Approve/modify v1 `user_version`, fail-closed strategy for unsupported migrations, and no-auto-purge retention for the milestone.
-4. Confirm serialization/canonical JSON, schema history/version CAS and fail-closed behavior for uncertain claims; clarify any unresolved cleanup/state-transition policy prior to code.
-5. Confirm Windows x64 fixture matrix, acceptance evidence and independent reviewer path. **No schema, C++ implementation, acceptance, or platform tests are claimed here.**
+Use the official **SQLite 3.54.1** amalgamation for this RS-24 baseline. References: [SQLite release log](https://www.sqlite.org/releaselog/3_54_1.html) and [official upstream ZIP](https://sqlite.org/2026/sqlite-amalgamation-3540100.zip).
 
-**Decision requested:** Reviewer comments / approved configuration & schemas / explicit changes. Until then RS-24 remains IN PROGRESS; keep checklist unmarked.
+| Artifact | SHA3-256 |
+|---|---|
+| `sqlite-amalgamation-3540100.zip` | `92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30` |
+| `sqlite3.c` | `e2b869d3003b33c942b7dd7063604fbc53553e1b66609570df39b9b7b558ee81` |
+| `sqlite3.h` | `15ef3f5dbc4a7a980f828fa0d1e473cee5a124e7bb77e9bc70fc0bfa3f9a2af8` |
+
+`SQLITE_SOURCE_ID`: `2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76`.
+
+The ZIP and both extracted entries were hashed without executing them; the ZIP and `sqlite3.c` match upstream's published checksums. The header digest above was measured from that verified ZIP. No source file was added, no build was relinked, and no Windows or Mac test was run by this documentation change. Before acceptance, wire the exact files into the build, verify the linked version/source ID, then record the actual Windows x64 results. Keep all runtime acceptance items open.
