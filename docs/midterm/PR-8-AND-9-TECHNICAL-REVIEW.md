@@ -21,6 +21,20 @@ No missing nodes or literal member rows were found. The nine generalizations and
 
 **Disposition:** Usama adopted the team review for PR #8 only, in place of a separate Shehab review, and the exact head was merged ([merge `e500207`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/e5002079689f1c68af8a612666fde0b2eed92e84)). Historical macOS labels remain archival; the active scope is Windows x64.
 
+### Submission-level review of Ameen’s architecture synthesis
+
+Reviewed the architecture and feasibility text as merged at `e500207` against the pinned P3-R2 contracts at `2f9267f`. Rechecked Git blob identities for all seven PlantUML slices, the declaration header, the exact catalog and the behavior gates: 10/10. The existing render audit above covers attributes and methods as literal member rows and the explicitly drawn relationships; it does not attest to inferred UML semantics.
+
+| Review area | Result against the adopted contract |
+| --- | --- |
+| Booking and storage | The browser/React and independent C++ backend use the booking repository; the booking and incident stores remain separate. Creation uses one transaction for idempotency and overlap prevention. This is a design claim, not SQLite runtime evidence. |
+| UI and shutdown | The UI publishes or consumes view data and queues commands; it does not wait on the capture or database path. Controller shutdown stops capture and joins the worker without stopping the booking app. |
+| Observation | Only bounded localhost metadata is retained. Missing/incomplete/lost evidence stays uncertain; HTTP alone does not establish a target’s ownership or authorize force-stop. |
+| Recovery | Force-stop requires manual intent and explicit approval for the proven-owned target. The SQLite check must verify that all writers have stopped; a later start needs fresh approval, and recovery requires later functional evidence. A durable dispatch claim is not evidence that the action happened. |
+| Platform and feasibility | Windows x64 is the active midterm scope; macOS smoke work and the figure’s Mac banner are historical. Syntax and prototypes are not acceptance, and local behavior does not establish Oracle operation. |
+
+This is a separate assisted technical review for the submission. It does not replace Ameen’s personal verification, demonstrate what any teammate entered into an AI tool, or grant final approval. The historical PR files were preserved.
+
 ## PR #9 — design rationale and AI-use log
 
 [Approved PR head `091a307`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/091a307fdb0e5e4da7d3306755003eed232e539d) · [historical design-review baseline `7412e13`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7412e13c06c175bec29077a65d8221642b851bbf) · [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9). The Repository Pattern and explicit incident-state design are consistent with the adopted architecture. The [review integration copy](shehab/DESIGN-REVIEW-INTEGRATION.md) preserves the PR's original speed and cost wording as the owner's chosen design rationale; it is not measured evidence. Earlier wording recommendations on these claims are superseded.
@@ -33,6 +47,6 @@ No missing nodes or literal member rows were found. The nine generalizations and
 
 ## Closeout order
 
-1. Obtain the outstanding independent reviews on the exact corrected revisions; re-check the rendered paths if those hashes change.
+1. Keep the merged PR #8 and #9 decisions separate from the open contributor verification and permitted-input evidence. Recheck the rendered paths if the pinned source changes.
 2. Keep the already approved proposal and screen sketch pinned. Verify the final report/README navigation, forum evidence, contributor evidence and submission checks at a single candidate.
 3. Freeze a final SHA only after the owner’s final decision. Do not represent checklist moves or this review as individual course submissions.
