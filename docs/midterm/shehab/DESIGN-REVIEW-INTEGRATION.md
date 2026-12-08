@@ -3,7 +3,7 @@
 > Integration review copy of [Shehab’s merged PR #9 source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/d54343bbad2b8f3ce2380bcbb3251e2bf40177ed/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md), based on owner-approved head `091a307`. This integrated copy retains the full disclosure log; it does not establish runtime or performance evidence.
 
 - **Owner:** Shehab Shehab
-- **Reviewer:** Usama Shamasneh
+- **Reviewer:** Usama Shmasneh
 - **Contract Baseline:** Approved P3-R2 (`docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts/p3_draft.hpp` and `BEHAVIOR_AND_GATES.md`)
 - **Scope Note:** Design-time documentation and historical evidence preservation for the Midterm submission. No unexecuted runtime tests or unverified implementation claims are made.
 
@@ -63,10 +63,10 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 - **Task & Outputs:** Assisted with requirements, user stories, acceptance criteria, UC-01, Use Case diagram and contribution-alignment reviews. Reviewed and edited outputs entered the midterm at [`7f4ef96`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7f4ef9686478014bd23a65a7564ce7b0229b5c1f), merged through [PR #10](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/10).
 - **Human Verification & Scope Status:** Samy personally reviewed the stories, criteria, and main and alternative flows, and corrected the Trello link and diagram layout. Final diagrams are SVG and DOT. No new runtime tests were run.
 
-### 3.2 Usama Shamasneh (`RS-07` Item 5)
+### 3.2 Usama Shmasneh (`RS-07` Item 5)
 - **AI Tool:** ChatGPT by OpenAI (specific model version: **Unknown / Unrecorded**).
 - **Task & Outputs:** Usama reports that he used ChatGPT to complete project tasks and prepare documentation faster. A documented example is preparing Windows test commands and interpreting outputs for `RS-07` Item 5.
-- **Human Verification & Scope Status:** Executed test steps locally and manually verified PowerShell outputs: `10/10` attempts passed for `Complete`, `Delayed Split`, and `Incomplete` (where pass means no complete response was recorded). The `32 KiB` attempt that stalled at `WAIT_READY` was explicitly recorded as **inconclusive**, separate from successful runs. Usama reports personally reviewing the project from the original idea through the work completed so far. This does not constitute final approval of an exact submission commit.
+- **Human Verification & Scope Status:** Usama manually checked the [Windows x64 test results](https://trello.com/c/4xui3soD#action-6b04a643d93cd5b31953598a). `Complete` and `DelayedSplit` each captured the expected complete response in `10/10` runs. `Incomplete` passed `10/10` negative checks, with no complete response recorded. One `32 KiB` attempt remained inconclusive at `WAIT_READY` before any request was sent; a separate repeat passed `3/3`. These are scoped local results, not integrated acceptance. Usama reports personally reviewing the project work to date; this is not final approval of an exact submission commit.
 - **Input and submission scope (contributor self-report):** Usama confirmed that the AI use addressed by this input review was for internal assistance only and that its outputs were not incorporated into the midterm report or diagrams. This does not certify that all inputs were public or fictitious and does not establish team-wide compliance. No underlying material or private disclosure details are reproduced here.
 
 ### 3.3 Rawaa (Items 1 & 2)
