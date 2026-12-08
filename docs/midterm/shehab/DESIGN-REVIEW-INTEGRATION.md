@@ -1,6 +1,6 @@
 # Midterm Deliverable: Design Decisions, Alternatives & AI-Use Record
 
-> Integration review copy of [Shehab’s exact PR #9 source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/7412e13/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md). Precision edits below are not a formal PR approval or performance evidence.
+> Integration review copy of [Shehab’s merged PR #9 source](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/d54343bbad2b8f3ce2380bcbb3251e2bf40177ed/docs/midterm/shehab/DESIGN_DECISIONS_AND_AI_LOG.md), based on owner-approved head `091a307`. This integrated copy retains the full disclosure log; it does not establish runtime or performance evidence.
 
 - **Owner:** Shehab Shehab
 - **Reviewer:** Usama Shamasneh
@@ -93,7 +93,7 @@ To satisfy Rivive Shield's reliability, auditability, and safety invariants unde
 - **AI Tool:** ChatGPT (OpenAI). Ameen reports GPT-6 for the current session; earlier model versions were not independently recorded.
 - **Input Data Note:** Team-internal design, contract and task materials, public technical materials, and fictitious examples (self-report).
 - **Task & Outputs:** Architecture, Class Diagrams, feasibility and test limitations, dependencies and technical risks entered midterm materials at [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), revision `5cfc96c`. Separate AI-assisted RS-24 SQLite proposal and Windows x64 test planning received pre-coding review with clarifications, not implementation or test acceptance.
-- **Human Verification & Scope Status:** The `IncidentRecord`–`PreparedAttemptTermination` relation was corrected to `1 → 0..*`; Usama verified that correction and preservation of approved PlantUML, and Rawaa acknowledged the architecture and diagram links. Ameen reports that his full review of attributes, methods and relationships is incomplete. Shehab’s independent PR #8 review remains required, and the PR is open.
+- **Human Verification & Scope Status:** The `IncidentRecord`–`PreparedAttemptTermination` relation was corrected to `1 → 0..*`; Usama verified that correction and preservation of approved PlantUML, and Rawaa acknowledged the architecture and diagram links. Ameen reports that his full review of attributes, methods and relationships is incomplete. Usama accepted the team review in place of a separate Shehab review for PR #8 only ([merge `e500207`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/e5002079689f1c68af8a612666fde0b2eed92e84)). That decision does not complete Ameen’s remaining human review of AI-assisted content.
 
 ---
 
