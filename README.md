@@ -6,7 +6,7 @@
 
 - [Unified report](docs/midterm/MIDTERM-REPORT-REVIEW.md) · [Approved two-page proposal source](docs/midterm/PROPOSAL-REVIEW.md) · [Rubric and individual-upload template](docs/midterm/RUBRIC-EVIDENCE-REVIEW.md)
 - [Requirements and UC-01](docs/midterm/samy/Samy_Midterm_Requirements_UseCase_Review_v2.md) · [Use Case diagram](docs/midterm/samy/Samy_Midterm_UseCase_P3R2.svg) · [UC-01 Sequence and planned acceptance cases](RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md) · [Live prioritized backlog](https://trello.com/b/GeLevegk/riviveshield)
-- [Architecture and all seven Class views](docs/midterm/MIDTERM-REPORT-REVIEW.md#3-system-design) · [Approved operator-screen sketch](docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) · [Design and AI-use review materials](docs/midterm/shehab/DESIGN-REVIEW-INTEGRATION.md)
+- [Architecture and all seven Class views](docs/midterm/MIDTERM-REPORT-REVIEW.md#3-system-design) · [Approved operator-screen sketch (PNG)](docs/ui-sketch.png) · [Editable SVG](docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) · [Design and AI-use review materials](docs/midterm/shehab/DESIGN-REVIEW-INTEGRATION.md)
 - [Exact PR #8 and #9 technical review](docs/midterm/PR-8-AND-9-TECHNICAL-REVIEW.md). The two documentation PRs are merged; the review does not establish runtime acceptance.
 
 **Course:** Software Development Methods  
@@ -92,7 +92,7 @@ The 67 types are shared data and service declarations, not 67 separate tasks or 
 | Editable first-submission report | [Report Markdown](docs/first-submission-report.md) |
 | Planned work | [Project backlog](docs/backlog-seed.md) |
 | Remaining submission details | [Submission checklist](docs/submission-checklist.md) |
-| Main-screen sketch | [Operator dashboard](docs/ui-sketch.png) |
+| Main-screen sketch | [Original operator dashboard](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/6c20715f6e8abb995b5885efdaee87b3bc96c94b/docs/ui-sketch.png) |
 | UML use case diagram | [Use case diagram](docs/diagrams/use-case.png) |
 | UML class diagram | [Class diagram](docs/diagrams/class.png) |
 | UML sequence diagram | [Sequence diagram](docs/diagrams/sequence.png) |
@@ -102,7 +102,7 @@ Report section 1 defines the proposal and MVP; section 2 contains the stories, a
 
 ### Historical documents and change control
 
-The proposal, first-submission report, screen sketch and original diagrams above are retained together as the submitted historical design. Their AI-related statements and older platform assumptions do not describe the current prototype. Their relative links and original bytes are preserved. Do not overwrite those diagrams with P2 images while leaving the old report unchanged.
+The proposal, first-submission report, screen sketch and original diagrams above are retained together as the submitted historical design. Their AI-related statements and older platform assumptions do not describe the current prototype. Their original bytes are preserved in Git; the historical sketch is linked to its original revision because the current submission uses the canonical PNG path. Do not overwrite those diagrams with P2 images while leaving the old report unchanged.
 
 P2 replaced the earlier AI contract path with predefined rules in `DiagnosticAgent` and a `RuleAudit` record. This explains the historical package; it does not freeze those exact class names for the new architecture. Predefined rules remain the current prototype direction. The replacement exact contract and UML must be reviewed together before implementation.
 
