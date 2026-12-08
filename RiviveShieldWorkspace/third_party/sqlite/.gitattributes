@@ -1,0 +1,2 @@
+sqlite3.c -text whitespace=-blank-at-eol
+sqlite3.h -text whitespace=-blank-at-eol
