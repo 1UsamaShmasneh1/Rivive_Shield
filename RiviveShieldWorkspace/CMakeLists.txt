@@ -31,6 +31,7 @@ add_subdirectory("RiviveShield")
 add_subdirectory("BookingBackend")
 
 include(CTest)
+add_subdirectory("IncidentCodec")
 if(BUILD_TESTING)
     add_subdirectory("tests")
 endif()
