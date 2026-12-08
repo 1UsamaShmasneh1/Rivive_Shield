@@ -7,7 +7,7 @@
 - [Unified report](docs/midterm/MIDTERM-REPORT-REVIEW.md) · [Approved two-page proposal source](docs/midterm/PROPOSAL-REVIEW.md) · [Rubric and individual-upload template](docs/midterm/RUBRIC-EVIDENCE-REVIEW.md)
 - [Requirements and UC-01](docs/midterm/samy/Samy_Midterm_Requirements_UseCase_Review_v2.md) · [Use Case diagram](docs/midterm/samy/Samy_Midterm_UseCase_P3R2.svg) · [UC-01 Sequence and planned acceptance cases](RiviveShieldWorkspace/docs/midterm/yazan/yazan-midterm.md) · [Live prioritized backlog](https://trello.com/b/GeLevegk/riviveshield)
 - [Architecture and all seven Class views](docs/midterm/MIDTERM-REPORT-REVIEW.md#3-system-design) · [Approved operator-screen sketch](docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg) · [Design and AI-use review materials](docs/midterm/shehab/DESIGN-REVIEW-INTEGRATION.md)
-- [Exact PR #8 and #9 technical review](docs/midterm/PR-8-AND-9-TECHNICAL-REVIEW.md). This is design-review evidence, not formal PR approval or executed acceptance evidence.
+- [Exact PR #8 and #9 technical review](docs/midterm/PR-8-AND-9-TECHNICAL-REVIEW.md). The two documentation PRs are merged; the review does not establish runtime acceptance.
 
 **Course:** Software Development Methods  
 **Team leader:** Usama Shmasneh  
@@ -23,8 +23,8 @@ These are attributed contributions reflected in the [current midterm review](doc
 | --- | --- |
 | Usama Shmasneh | Proposal/scope audit and package coordination; [approved proposal source](docs/midterm/PROPOSAL-REVIEW.md). |
 | Samy Mansour | Requirements, UC‑01 and use-case diagram; [merged PR #10](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/10). |
-| Ameen Abd Allader | Architecture, class-diagram sources and feasibility; [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), independent reviews pending. |
-| Shehab Shehab | Design decisions, alternatives and AI-use log; [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9), owner review pending. |
+| Ameen Abd Allader | Architecture, class-diagram sources and feasibility; [PR #8](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/8), [merge `e500207`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/e5002079689f1c68af8a612666fde0b2eed92e84) (team review accepted by the owner for this PR only). |
+| Shehab Shehab | Design decisions, alternatives and AI-use log; [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9), [merge `d54343b`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/d54343bbad2b8f3ce2380bcbb3251e2bf40177ed) (exact revision approved by the owner). |
 | Yazan Ganem | UC‑01 sequence and acceptance traceability baseline; [original authored revision](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/49cef2cde117065e7eddc75800571eda22ed36cf). Separate review edits and unexecuted tests are tracked in the report. |
 | Rawaa Hagrs | Original main-screen concept and reported integration draft; [work card and approval record](https://trello.com/c/BVUaBM6f) and [approved sketch revision](https://github.com/1UsamaShmasneh1/Rivive_Shield/blob/425d8540d05acf31c89a19b702fac17d94ddee78/docs/midterm/diagrams/rawaa-main-screen-uc01-review.svg). |
 
