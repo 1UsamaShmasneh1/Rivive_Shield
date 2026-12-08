@@ -23,13 +23,13 @@ No missing nodes or literal member rows were found. The nine generalizations and
 
 ## PR #9 — design rationale and AI-use log
 
-[Exact PR head `7412e13`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7412e13c06c175bec29077a65d8221642b851bbf) · [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9). The Repository Pattern and explicit incident-state design are consistent with the adopted architecture. The [review integration copy](shehab/DESIGN-REVIEW-INTEGRATION.md) preserves the PR's original speed and cost wording as the owner's chosen design rationale; it is not measured evidence. Earlier wording recommendations on these claims are superseded.
+[Current PR head `091a307`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/091a307fdb0e5e4da7d3306755003eed232e539d) · [historical design-review baseline `7412e13`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/7412e13c06c175bec29077a65d8221642b851bbf) · [PR #9](https://github.com/1UsamaShmasneh1/Rivive_Shield/pull/9). The Repository Pattern and explicit incident-state design are consistent with the adopted architecture. The [review integration copy](shehab/DESIGN-REVIEW-INTEGRATION.md) preserves the PR's original speed and cost wording as the owner's chosen design rationale; it is not measured evidence. Earlier wording recommendations on these claims are superseded.
 
 1. Describe reproducibility under the same evidence, ruleset version, plan inputs and evaluation context, including time where relevant.
 2. Keep development-tool use distinct from the absence of runtime AI. Confirm actual tool use, human-review evidence and input categories with contributors rather than guessing.
 3. Preserve operator approval and ownership gates and label RS-25 as not runtime-verified.
 
-**Review status:** Formal acceptance remains pending. No GitHub review was submitted at `7412e13`.
+**Review status (8 December 2026):** No formal GitHub review is recorded on PR #9. The [change since the design-review baseline](https://github.com/1UsamaShmasneh1/Rivive_Shield/compare/7412e13c06c175bec29077a65d8221642b851bbf...091a307fdb0e5e4da7d3306755003eed232e539d) updates only §3 disclosures; the design rationale and speed/cost wording are unchanged. Keep the integrated disclosure log as the submission reference: it includes Yazan’s confirmed Gemini tool and the linked Rawaa artifact; do not replace it with the PR copy. The outstanding decision is Usama’s formal review of the exact current head `091a307`, not a repeat review of the unchanged architecture.
 
 ## Closeout order
 
