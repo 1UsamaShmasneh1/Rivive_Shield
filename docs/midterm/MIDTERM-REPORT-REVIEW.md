@@ -45,7 +45,7 @@ Manual diagnosis is simpler but harder to audit consistently. General monitoring
 
 ### Technical review evidence
 
-- **PR #8:** All seven PlantUML sources and the exact catalog, behavior gates and C++ header at `5cfc96c` match the corresponding Git blob IDs at adopted P3-R2 `2f9267f` (10/10). This proves source identity. It does not prove rendered relationship fidelity or constitute a formal independent approval. Inspect renderings against PlantUML and the applicable cardinalities before final sign-off.
+- **PR #8 (Ameen):** At `5cfc96c`, all seven PlantUML sources and three contract references match adopted P3-R2 `2f9267f` (10/10). The [source-to-render review](PR-8-AND-9-TECHNICAL-REVIEW.md#pr-8--architecture-and-class-diagrams) also matched 68 diagram nodes, 489 member lines and 10 explicit relationships, including the corrected `1 → 0..*` incident composition. Any macOS or “DRAFT / Mac pending” label in archived figures is historical; the active scope is Windows x64. This review is not the independent approval from Shehab or a runtime test.
 - **PR #9:** Preserve the Repository Pattern and explicit state machine. In the final design record, qualify deterministic outputs by identical evidence, rule version, plan inputs and evaluation context; retain Shehab’s original speed and cost wording as design rationale, not as measured evidence; say *development-time AI assistance outside the running product*, not *offline AI assistance*, because the log includes web tools. No formal approval was recorded on the exact PR revision at the time of review.
 
 ### Contribution evidence (verify before release)
@@ -66,6 +66,7 @@ See the [rubric-to-evidence map and individual handoff template](RUBRIC-EVIDENCE
 - [x] Usama approved the exact proposal; the rendered PDF was visually verified at two pages.
 - [x] Usama approved the exact transparent-logo sketch revision after its SVG source and rendered preview were checked.
 - [ ] Obtain the independent reviews for PR #8 and the owner review for PR #9 at their exact revisions.
-- [ ] Verify the UC-01 Sequence render and all report/README navigation at the same immutable commit.
-- [ ] Check the master card item by item, confirm real contributions and record one approved full commit URL.
+- [x] Verify the UC-01 Sequence render and report/README evidence navigation at a pinned review candidate. At [`6af0266`](https://github.com/1UsamaShmasneh1/Rivive_Shield/commit/6af0266451d535da285c67248c45b821dc793a08), 45 unique link destinations resolved and the Mermaid source matched the visually checked GitHub Preview. Repeat the scoped evidence check if a later revision changes the source or target files.
+- [ ] Close the outstanding human-review and permitted-input evidence gates. The [six-member AI log](shehab/DESIGN-REVIEW-INTEGRATION.md#3-team-ai-use-record-consolidated-log--all-6-members) records actual use; it does not establish team-wide privacy compliance. Ameen’s full human review and the formal PR reviews remain open.
+- [ ] Record one owner-approved immutable commit URL for the team’s individual upload files. The full SHA of a review candidate is not a submission approval.
 - [ ] Each student uploads their own short file containing that commit URL and the actual contributors. A forum link, branch, tag or another person's upload does not count.
