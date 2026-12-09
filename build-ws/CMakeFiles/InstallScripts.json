@@ -1,8 +1,7 @@
 {
 	"InstallScripts" : 
 	[
-		"C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/cmake_install.cmake",
-		"C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/cmake_install.cmake"
+		"C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/cmake_install.cmake"
 	],
 	"Parallel" : false
 }

@@ -84,7 +84,7 @@ int main() {
         const Incident incident{
             "inc-ws-1", 1, IncidentStatus::Diagnosing, IncidentKind::HttpErrorResponse, now,
             {
-                Evidence{"ev-1", now - std::chrono::seconds(1), EvidenceKind::Http,
+                Evidence{"ev-proc-1", now, EvidenceKind::Process, ProcessObservation{*ownerId, ProcessState::Running, now, std::nullopt, false}}, Evidence{"ev-1", now - std::chrono::seconds(1), EvidenceKind::Http,
                          HttpObservation{flow, 1, HttpMethod::Get, HttpOutcome::Completed, 500, std::nullopt, now - std::chrono::seconds(1), false, candidate}},
                 Evidence{"ev-2", now, EvidenceKind::Http,
                          HttpObservation{flow, 2, HttpMethod::Post, HttpOutcome::Completed, 502, std::nullopt, now, false, candidate}}
@@ -121,7 +121,7 @@ int main() {
               diagOk->proposedPlan->action == ActionId::ForceStopOwnedTarget);
 
         if (diagOk && diagOk->proposedPlan.has_value()) {
-            const Approval Approval{"app-1", plan->id, plan->revision, incident.id, incident.revision, ApprovalDecision::Approve, now, "admin"};
+            const auto& plan = *diagOk->proposedPlan; const Approval approval{"app-1", plan.id, plan.revision, incident.id, incident.revision, ApprovalDecision::Approve, now, "admin"};
             auto liveObs = processOwner.observe();
             const auto* po = std::get_if<ProcessObservation>(&liveObs);
             check("integration: real PlanPolicy::revalidate passes",

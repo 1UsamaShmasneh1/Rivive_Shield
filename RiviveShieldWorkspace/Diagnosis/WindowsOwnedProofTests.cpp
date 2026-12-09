@@ -82,7 +82,7 @@ Incident makeLoopbackErrorIncident(
         IncidentKind::HttpErrorResponse,
         now,
         {
-            Evidence{"ev-http-1", now - std::chrono::seconds(1), EvidenceKind::Http, obs1},
+            Evidence{"ev-proc-1", now, EvidenceKind::Process, ProcessObservation{ownerId, ProcessState::Running, now, std::nullopt, false}}, Evidence{"ev-http-1", now - std::chrono::seconds(1), EvidenceKind::Http, obs1},
             Evidence{"ev-http-2", now, EvidenceKind::Http, obs2}
         },
         {},
@@ -233,12 +233,7 @@ int main() {
             incLoop, 18082, "bookings", now - std::chrono::seconds(5), now, false, 2,
             "plan-healthy", 1, now + std::chrono::minutes(5));
         const auto* diagHealthy = std::get_if<DiagnosisResult>(&resHealthy);
-        check("force-stop proposed on healthy reverify",
-              diagHealthy != nullptr &&
-              diagHealthy->proposedPlan.has_value() &&
-              *diagHealthy->proposedPlan == ActionId::ForceStopOwnedTarget &&
-              diagHealthy->proposedPlan.has_value() &&
-              diagHealthy->proposedPlan->action == ActionId::ForceStopOwnedTarget);
+        check("force-stop proposed on healthy reverify", diagHealthy != nullptr && diagHealthy->proposedPlan.has_value() && diagHealthy->proposedPlan->action == ActionId::ForceStopOwnedTarget);
 
         (void)liveOwner.forceStop(*idLive, SteadyTime::clock::now() + std::chrono::seconds(5));
     }
