@@ -6,6 +6,7 @@
 #include <ctime>
 #include <iomanip>
 #include <sstream>
+#include <locale>
 
 #ifndef RS08_HTTP_TESTS
 
@@ -252,42 +253,62 @@ namespace rivive::p3_draft
 
         const auto toUtcString = [](UtcTime value) -> std::string
             {
-                const auto elapsed = value.time_since_epoch();
-
-                const auto seconds =
-                    std::chrono::floor<std::chrono::seconds>(elapsed);
-
-                const auto milliseconds =
+                const std::int64_t totalMs =
                     std::chrono::duration_cast<std::chrono::milliseconds>(
-                        elapsed - seconds).count();
+                        value.time_since_epoch()).count();
 
-                const std::time_t raw =
-                    static_cast<std::time_t>(seconds.count());
+                std::int64_t days = totalMs / 86400000LL;
+                std::int64_t remaining = totalMs % 86400000LL;
 
-                std::tm utc{};
-
-
-#ifdef _WIN32
-                if (gmtime_s(&utc, &raw) != 0)
+                if (remaining < 0)
                 {
-                    return {};
+                    --days;
+                    remaining += 86400000LL;
                 }
-#else
-                if (gmtime_r(&raw, &utc) == nullptr)
-                {
-                    return {};
-                }
-#endif
 
+                const std::int64_t z = days + 719468;
+                const std::int64_t era =
+                    (z >= 0 ? z : z - 146096) / 146097;
+
+                const std::int64_t doe = z - era * 146097;
+
+                const std::int64_t yoe =
+                    (doe - doe / 1460 + doe / 36524 -
+                        doe / 146096) / 365;
+
+                std::int64_t year = yoe + era * 400;
+
+                const std::int64_t doy =
+                    doe - (365 * yoe + yoe / 4 - yoe / 100);
+
+                const std::int64_t mp = (5 * doy + 2) / 153;
+                const std::int64_t day =
+                    doy - (153 * mp + 2) / 5 + 1;
+
+                const std::int64_t month =
+                    mp + (mp < 10 ? 3 : -9);
+
+                year += (month <= 2);
+
+                if (year < 0 || year > 9999)
+                    return {};
+
+                const auto hour = remaining / 3600000;
+                const auto minute = (remaining / 60000) % 60;
+                const auto second = (remaining / 1000) % 60;
+                const auto millisecond = remaining % 1000;
 
                 std::ostringstream output;
+                output.imbue(std::locale::classic());
 
-                output << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S")
-                    << '.'
-                    << std::setfill('0')
-                    << std::setw(3)
-                    << milliseconds
-                    << 'Z';
+                output << std::setfill('0')
+                    << std::setw(4) << year << '-'
+                    << std::setw(2) << month << '-'
+                    << std::setw(2) << day << 'T'
+                    << std::setw(2) << hour << ':'
+                    << std::setw(2) << minute << ':'
+                    << std::setw(2) << second << '.'
+                    << std::setw(3) << millisecond << 'Z';
 
                 return output.str();
             };
@@ -633,47 +654,65 @@ namespace rivive::p3_draft
                     );
                     return;
                 }
-
-                
-
                 auto result = service_.createBooking(bookingRequest);
 
-                if (const auto* created =
-                    std::get_if<BookingCreateResult>(&result))
-                {
-                    const Booking& booking = created->booking;
-
-                    const std::string start =
-                        toUtcString(booking.interval.start);
-                    const std::string end =
-                        toUtcString(booking.interval.end);
-                    const std::string createdAt =
-                        toUtcString(booking.createdAt);
-
-                    if (start.empty() || end.empty() || createdAt.empty())
+                    if (const auto* created =
+                        std::get_if<BookingCreateResult>(&result))
                     {
-                        res.status = 503;
-                        res.set_content(
-                            R"({"error":{"code":"STORAGE_UNAVAILABLE","message":"Unable to prepare booking response."}})",
-                            "application/json");
+                        const auto serializationFailed = [&res]()
+                            {
+                                res.status = 500;
+                                res.set_content(
+                                    R"({"error":{"code":"RESPONSE_SERIALIZATION_FAILED","message":"The booking is stored, but its response could not be prepared."}})",
+                                    "application/json"
+                                );
+                            };
+
+                        try
+                        {
+                            const Booking& booking = created->booking;
+
+                            const std::string start =
+                                toUtcString(booking.interval.start);
+
+                            const std::string end =
+                                toUtcString(booking.interval.end);
+
+                            const std::string createdAt =
+                                toUtcString(booking.createdAt);
+
+                            if (start.empty() || end.empty() ||
+                                createdAt.empty())
+                            {
+                                serializationFailed();
+                                return;
+                            }
+
+                            nlohmann::json response = {
+                                { "booking",{
+                                    { "id", booking.id },
+                                    { "roomId", booking.roomId },
+                                    { "startsAt", start },
+                                    { "endsAt", end },
+                                    { "label", booking.syntheticLabel },
+                                    { "createdAt", createdAt }
+                                } }
+                            };
+
+                            res.set_content(
+                                response.dump(),
+                                "application/json"
+                            );
+
+                            res.status = created->created ? 201 : 200;
+                        }
+                        catch (...)
+                        {
+                            serializationFailed();
+                        }
+
                         return;
                     }
-
-                    nlohmann::json response = {
-                        { "booking",{
-                            { "id", booking.id },
-                            { "roomId", booking.roomId },
-                            { "startsAt", start },
-                            { "endsAt", end },
-                            { "label", booking.syntheticLabel },
-                            { "createdAt", createdAt }
-                        } }
-                    };
-
-                    res.status = created->created ? 201 : 200;
-                    res.set_content(response.dump(), "application/json");
-                    return;
-                }
 
                 const Error& error = std::get<Error>(result);
 
@@ -717,11 +756,7 @@ namespace rivive::p3_draft
                 res.set_content(
                     errorResponse.dump(), "application/json");
 
-              
             });
-
         return std::monostate{};
     }
-
-
 }

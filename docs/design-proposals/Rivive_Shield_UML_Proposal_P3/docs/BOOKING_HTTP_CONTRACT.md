@@ -40,5 +40,24 @@ Errors use `{"error":{"code":"BOOKING_OVERLAP","message":"The room is already bo
 | 409 | `BOOKING_OVERLAP` or `REQUEST_ID_CONFLICT` |
 | 413 | `REQUEST_TOO_LARGE` |
 | 503 | `STORAGE_UNAVAILABLE` or `WRITE_OUTCOME_UNCERTAIN` |
+| 500 | `RESPONSE_SERIALIZATION_FAILED` |
+
+### Response serialization failure after confirmed storage
+
+When the BookingRepository confirms a stored booking but
+response serialization fails, return HTTP 500 with
+RESPONSE_SERIALIZATION_FAILED.
+
+Fixed error message:
+"The booking is stored, but its response could not be prepared."
+
+Do not expose internal exception details, roll back the
+confirmed booking, or automatically repeat the write.
+
+An identical retry using the same requestId must return
+HTTP 200 with the original booking and unchanged createdAt,
+without creating an additional row.
+
+If response transmission fails, preserve the stored booking.
 
 An uncertain write does not authorize automatic retry or a new request ID for the same attempt. Implementation, runtime and integration acceptance remain separate.

@@ -26,14 +26,23 @@ namespace rivive::p3_draft
 
         Result<BookingSnapshot> snapshot() const override
         {
+            std::vector<Booking> bookings;
+
             if (savedBooking_)
             {
-                return BookingSnapshot{ 1,{ *savedBooking_ } };
+                bookings.push_back(*savedBooking_);
             }
 
-            return BookingSnapshot{ 0,{} };
-        }
+            if (serializationBooking_)
+            {
+                bookings.push_back(*serializationBooking_);
+            }
 
+            return BookingSnapshot{
+                static_cast<Version>(bookings.size()),
+                bookings
+            };
+        }
 
         Result<BookingCreateResult> createIfAvailable(
             const BookingRequest& request,
@@ -60,7 +69,58 @@ namespace rivive::p3_draft
                     "Test repository: booking overlap."
                 };
             }
+            if (request.id == "req-test-025")
+            {
+                return Error{
+                    ErrorCode::OutcomeUncertain,
+                    "Synthetic uncertain write."
+                };
+            }
+            // Synthetic results for timestamp formatting tests.
+            if (request.id == "req-test-026" ||
+                request.id == "req-test-027")
+            {
+                return BookingCreateResult{
+                    Booking{
+                        request.id,
+                        request.roomId,
+                        request.interval,
+                        request.syntheticLabel,
+                        now,
+                        1
+                    },
+                    true
+                };
+            }
+            // Synthetic response serialization failure.
+            if (request.id == "req-test-028")
+            {
+                if (serializationBooking_)
+                {
+                    return BookingCreateResult{
+                        *serializationBooking_, false
+                    };
+                }
 
+                serializationBooking_ = Booking{
+                    request.id,
+                    request.roomId,
+                    request.interval,
+                    request.syntheticLabel,
+                    now,
+                    1
+                };
+
+                Booking invalidResponse =
+                    *serializationBooking_;
+
+                // Invalid UTF-8 in the response copy only.
+                invalidResponse.syntheticLabel = "\xFF";
+
+                return BookingCreateResult{
+                    invalidResponse, true
+                };
+            }
             if (request.id != "req-test-009")
             {
                 return Error{
@@ -103,6 +163,7 @@ namespace rivive::p3_draft
 
     private:
         std::optional<Booking> savedBooking_;
+        std::optional<Booking> serializationBooking_;
     };
 }
 
@@ -812,7 +873,323 @@ int main()
     std::cout << "Test 20 (HTTP booking overlap): "
         << (test20 ? "PASS" : "FAIL")
         << '\n';
+    // Test 21: Accept exactly 8192 bytes.
+    std::string boundaryBody = validBookingJson;
+    boundaryBody.resize(8192, ' ');
 
+    auto boundaryResponse = client.Post(
+        "/api/bookings",
+        boundaryBody,
+        "application/json"
+    );
+
+    bool test21 = false;
+
+    if (successResponse && boundaryResponse &&
+        boundaryResponse->status == 200)
+    {
+        auto original = nlohmann::json::parse(
+            successResponse->body, nullptr, false);
+
+        auto replay = nlohmann::json::parse(
+            boundaryResponse->body, nullptr, false);
+
+        test21 = original.is_object() &&
+            replay.is_object() &&
+            original.contains("booking") &&
+            replay.contains("booking") &&
+            original["booking"] == replay["booking"];
+    }
+
+    std::cout << "Test 21 (8192 bytes accepted): "
+        << (test21 ? "PASS" : "FAIL") << '\n';
+
+    // Test 22: Reject exactly 8193 bytes.
+    boundaryBody.push_back(' ');
+
+    auto overLimitResponse = client.Post(
+        "/api/bookings",
+        boundaryBody,
+        "application/json"
+    );
+
+    bool test22 = false;
+
+    if (overLimitResponse &&
+        overLimitResponse->status == 413)
+    {
+        auto json = nlohmann::json::parse(
+            overLimitResponse->body, nullptr, false);
+
+        test22 = json.is_object() &&
+            json.contains("error") &&
+            json["error"].is_object() &&
+            json["error"].value("code", std::string{}) ==
+            "REQUEST_TOO_LARGE";
+    }
+
+    std::cout << "Test 22 (8193 bytes rejected): "
+        << (test22 ? "PASS" : "FAIL") << '\n';
+    // Test 23: Identical retry with reordered JSON fields.
+    const std::string reorderedJson = R"({
+        "label": "Successful booking",
+        "endsAt": "2026-11-26T09:00:00.000Z",
+        "startsAt": "2026-11-26T08:00:00.000Z",
+        "roomId": "room-01",
+        "requestId": "req-test-009"
+    })";
+
+    auto reorderedResponse = client.Post(
+        "/api/bookings",
+        reorderedJson,
+        "application/json"
+    );
+
+    bool test23 = false;
+
+    if (successResponse && reorderedResponse &&
+        reorderedResponse->status == 200)
+    {
+        auto original = nlohmann::json::parse(
+            successResponse->body, nullptr, false);
+
+        auto replay = nlohmann::json::parse(
+            reorderedResponse->body, nullptr, false);
+
+        test23 = original.is_object() &&
+            replay.is_object() &&
+            original.contains("booking") &&
+            replay.contains("booking") &&
+            original["booking"] == replay["booking"];
+    }
+
+    std::cout << "Test 23 (reordered JSON retry): "
+        << (test23 ? "PASS" : "FAIL") << '\n';
+    // Test 24: Reject malformed JSON and invalid fields.
+    auto extraField = nlohmann::json::parse(validBookingJson);
+    extraField["extra"] = "not allowed";
+
+    auto wrongType = nlohmann::json::parse(validBookingJson);
+    wrongType["label"] = 123;
+
+    const std::vector<std::string> invalidBodies = {
+        "{\"requestId\":",
+        extraField.dump(),
+        wrongType.dump()
+    };
+
+    bool test24 = true;
+
+    for (const auto& body : invalidBodies)
+    {
+        auto response = client.Post(
+            "/api/bookings",
+            body,
+            "application/json"
+        );
+
+        if (!response || response->status != 400)
+        {
+            test24 = false;
+            continue;
+        }
+
+        auto json = nlohmann::json::parse(
+            response->body, nullptr, false);
+
+        if (!json.is_object() ||
+            !json.contains("error") ||
+            !json["error"].is_object() ||
+            json["error"].value("code", std::string{}) !=
+            "INVALID_REQUEST")
+        {
+            test24 = false;
+        }
+    }
+
+    std::cout << "Test 24 (invalid JSON and fields): "
+        << (test24 ? "PASS" : "FAIL") << '\n';
+    // Test 25: Report an uncertain write outcome.
+    auto uncertainRequest =
+        nlohmann::json::parse(validBookingJson);
+
+    uncertainRequest["requestId"] = "req-test-025";
+
+    auto uncertainResponse = client.Post(
+        "/api/bookings",
+        uncertainRequest.dump(),
+        "application/json"
+    );
+
+    bool test25 = false;
+
+    if (uncertainResponse &&
+        uncertainResponse->status == 503)
+    {
+        auto json = nlohmann::json::parse(
+            uncertainResponse->body, nullptr, false);
+
+        test25 = json.is_object() &&
+            !json.contains("booking") &&
+            json.contains("error") &&
+            json["error"].is_object() &&
+            json["error"].value("code", std::string{}) ==
+            "WRITE_OUTCOME_UNCERTAIN";
+    }
+
+    std::cout << "Test 25 (uncertain write outcome): "
+        << (test25 ? "PASS" : "FAIL") << '\n';
+    // Tests 26 and 27: UTC timestamp round-trip.
+    const auto checkUtcRoundTrip =
+        [&](const std::string& id,
+            const std::string& start,
+            const std::string& end)
+        {
+            auto request = nlohmann::json::parse(validBookingJson);
+
+            request["requestId"] = id;
+            request["startsAt"] = start;
+            request["endsAt"] = end;
+
+            auto response = client.Post(
+                "/api/bookings",
+                request.dump(),
+                "application/json"
+            );
+
+            if (!response || response->status != 201)
+                return false;
+
+            auto json = nlohmann::json::parse(
+                response->body, nullptr, false);
+
+            if (!json.is_object() ||
+                !json.contains("booking") ||
+                !json["booking"].is_object())
+                return false;
+
+            const auto& booking = json["booking"];
+
+            return booking.size() == 6 &&
+                booking.value("id", std::string{}) == id &&
+                booking.value("startsAt", std::string{}) == start &&
+                booking.value("endsAt", std::string{}) == end &&
+                booking.value("createdAt", std::string{}) ==
+                "1970-01-01T00:00:00.000Z";
+        };
+
+    const bool test26 = checkUtcRoundTrip(
+        "req-test-026",
+        "1969-12-31T23:59:59.123Z",
+        "1970-01-01T00:00:00.456Z"
+    );
+
+    const bool test27 = checkUtcRoundTrip(
+        "req-test-027",
+        "3001-01-01T08:00:00.123Z",
+        "3001-01-01T09:00:00.456Z"
+    );
+
+    std::cout << "Test 26 (pre-1970 UTC): "
+        << (test26 ? "PASS" : "FAIL") << '\n';
+
+    std::cout << "Test 27 (post-3000 UTC): "
+        << (test27 ? "PASS" : "FAIL") << '\n';
+    // Test 28: Serialization failure after confirmed storage.
+// Pending formal HTTP contract approval.
+
+    auto serializationRequest =
+        nlohmann::json::parse(validBookingJson);
+
+    serializationRequest["requestId"] = "req-test-028";
+    serializationRequest["startsAt"] = "2026-11-26T09:00:00.000Z";
+    serializationRequest["endsAt"] = "2026-11-26T10:00:00.000Z";
+
+    auto failedResponse = client.Post(
+        "/api/bookings",
+        serializationRequest.dump(),
+        "application/json"
+    );
+
+    const auto readBookings = [&]() -> nlohmann::json
+        {
+            auto response = client.Get("/api/bookings");
+
+            if (!response || response->status != 200)
+                return nullptr;
+
+            auto json = nlohmann::json::parse(
+                response->body, nullptr, false);
+
+            if (!json.is_object() ||
+                !json.contains("bookings") ||
+                !json["bookings"].is_array())
+                return nullptr;
+
+            return json["bookings"];
+        };
+
+    auto beforeRetry = readBookings();
+
+    auto serializationRetry = client.Post(
+        "/api/bookings",
+        serializationRequest.dump(),
+        "application/json"
+    );
+
+    auto afterRetry = readBookings();
+
+    bool test28 = false;
+
+    if (failedResponse && serializationRetry &&
+        failedResponse->status == 500 &&
+        serializationRetry->status == 200)
+    {
+        auto errorJson = nlohmann::json::parse(
+            failedResponse->body, nullptr, false);
+
+        auto retryJson = nlohmann::json::parse(
+            serializationRetry->body, nullptr, false);
+
+        const nlohmann::json expectedBooking = {
+            { "id", "req-test-028" },
+            { "roomId", "room-01" },
+            { "startsAt", "2026-11-26T09:00:00.000Z" },
+            { "endsAt", "2026-11-26T10:00:00.000Z" },
+            { "label", "Successful booking" },
+            { "createdAt", "1970-01-01T00:00:00.000Z" }
+        };
+
+        int matchingBookings = 0;
+
+        if (beforeRetry.is_array())
+        {
+            for (const auto& booking : beforeRetry)
+            {
+                if (booking == expectedBooking)
+                    ++matchingBookings;
+            }
+        }
+
+        test28 =
+            errorJson.is_object() &&
+            !errorJson.contains("booking") &&
+            errorJson.contains("error") &&
+            errorJson["error"].is_object() &&
+            errorJson["error"].value(
+                "code", std::string{}) ==
+            "RESPONSE_SERIALIZATION_FAILED" &&
+            retryJson.is_object() &&
+            retryJson.contains("booking") &&
+            retryJson["booking"] == expectedBooking &&
+            beforeRetry.is_array() &&
+            beforeRetry.size() == 2 &&
+            matchingBookings == 1 &&
+            beforeRetry == afterRetry;
+    }
+
+    std::cout << "Test 28 (serialization failure and retry): "
+        << (test28 ? "PASS" : "FAIL") << '\n';
     httpServer.requestStop();
     serverThread.join();
 
@@ -827,5 +1204,7 @@ int main()
         test5 && test6 && test7 && test8 &&
         test9 && test10 && test11 && test12 &&
         test13 && test14 && test15 && test16 &&
-        test17 && test18 && test19 && test20) ? 0 : 1;
+        test17 && test18 && test19 && test20 &&
+        test21 && test22 && test23 && test24 &&
+        test25 && test26 && test27 && test28) ? 0 : 1;
 }
