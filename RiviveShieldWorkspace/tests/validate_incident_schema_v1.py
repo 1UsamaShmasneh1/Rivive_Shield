@@ -25,18 +25,34 @@ def expect_integrity_error(action: Callable[[], object], message: str) -> None:
     raise AssertionError(message)
 
 
-def initialize_fresh(path: pathlib.Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(path)
+def database_snapshot(connection: sqlite3.Connection) -> tuple[object, ...]:
+    schema = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+    ).fetchall()
+    user_tables = [
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+    ]
+    rows = tuple(
+        (table, connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall())
+        for table in user_tables
+    )
+    return (schema, rows, connection.execute("PRAGMA user_version").fetchone())
+
+
+def run_sql_initializer(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA foreign_keys = ON")
     require(connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1, "FK pragma did not enable")
-    user_objects = connection.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%'"
-    ).fetchone()[0]
-    user_version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if user_objects != 0 or user_version != 0:
-        connection.close()
-        raise RuntimeError("fresh initializer requires no user objects and user_version=0")
     connection.executescript(SCHEMA.read_text(encoding="utf-8"))
+
+
+def initialize_fresh(path: pathlib.Path) -> sqlite3.Connection:
+    with path.open("xb"):
+        pass
+    connection = sqlite3.connect(path)
+    run_sql_initializer(connection)
     require(connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1, "schema script left FK pragma disabled")
     return connection
 
@@ -54,47 +70,64 @@ def test_fresh_initialization(directory: pathlib.Path) -> None:
     connection = initialize_fresh(path)
     require(connection.execute("SELECT version FROM incident_schema_version WHERE singleton=1").fetchone() == (1,), "version marker mismatch")
     require(connection.execute("PRAGMA user_version").fetchone() == (1,), "user_version mismatch")
+    require(connection.execute("PRAGMA foreign_keys").fetchone() == (1,), "FK pragma mismatch")
+    require(connection.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal", "journal mode is not WAL")
+    require(connection.execute("PRAGMA synchronous").fetchone() == (2,), "synchronous is not FULL")
     require(connection.execute("PRAGMA foreign_key_check").fetchall() == [], "fresh schema has FK violations")
     connection.close()
 
 
-def test_nonempty_refusal(directory: pathlib.Path) -> None:
-    path = directory / "sentinel.sqlite"
-    connection = sqlite3.connect(path)
-    connection.execute("CREATE TABLE sentinel(value TEXT NOT NULL)")
-    connection.execute("INSERT INTO sentinel VALUES('preserve-me')")
-    connection.commit()
+def assert_sql_refusal_preserves_state(connection: sqlite3.Connection, label: str) -> None:
+    before = database_snapshot(connection)
     try:
-        connection.executescript(SCHEMA.read_text(encoding="utf-8"))
-    except sqlite3.DatabaseError:
+        run_sql_initializer(connection)
+    except sqlite3.IntegrityError as error:
+        require(
+            "incident_schema_requires_new_empty_database_user_version" in str(error),
+            f"initializer rejected {label} for an unexpected reason: {error}",
+        )
         if connection.in_transaction:
             connection.rollback()
     else:
-        connection.close()
-        raise AssertionError("initializer accepted a non-empty database")
-    require(connection.execute("SELECT value FROM sentinel").fetchall() == [("preserve-me",)], "sentinel data changed")
-    names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    require(names == {"sentinel"}, f"initializer left new tables behind: {names}")
-    connection.close()
+        raise AssertionError(f"initializer accepted {label}")
+    require(database_snapshot(connection) == before, f"initializer modified {label}")
 
+
+def test_initialization_refusal(directory: pathlib.Path) -> None:
     version_only_path = directory / "unknown-version.sqlite"
+    with version_only_path.open("xb"):
+        pass
     version_only = sqlite3.connect(version_only_path)
     version_only.execute("PRAGMA user_version = 9")
     version_only.commit()
+    assert_sql_refusal_preserves_state(version_only, "empty database with user_version=9")
     version_only.close()
-    try:
-        initialize_fresh(version_only_path)
-    except RuntimeError:
+
+    nonempty_path = directory / "sentinel.sqlite"
+    with nonempty_path.open("xb"):
         pass
-    else:
-        raise AssertionError("initializer accepted a database with an unknown user_version")
-    version_only = sqlite3.connect(version_only_path)
-    require(version_only.execute("PRAGMA user_version").fetchone() == (9,), "unknown user_version was modified")
-    require(
-        version_only.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [],
-        "initializer created tables in a version-only database",
-    )
-    version_only.close()
+    nonempty = sqlite3.connect(nonempty_path)
+    nonempty.execute("CREATE TABLE sentinel(value TEXT NOT NULL)")
+    nonempty.execute("INSERT INTO sentinel VALUES('preserve-me')")
+    nonempty.commit()
+    assert_sql_refusal_preserves_state(nonempty, "non-empty database")
+    nonempty.close()
+
+    incompatible_path = directory / "incompatible.sqlite"
+    with incompatible_path.open("xb"):
+        pass
+    incompatible = sqlite3.connect(incompatible_path)
+    incompatible.execute("CREATE TABLE incidents(unexpected INTEGER)")
+    incompatible.execute("INSERT INTO incidents VALUES(73)")
+    incompatible.commit()
+    assert_sql_refusal_preserves_state(incompatible, "incompatible schema")
+    incompatible.close()
+
+    repeated_path = directory / "repeated.sqlite"
+    repeated = initialize_fresh(repeated_path)
+    repeated.commit()
+    assert_sql_refusal_preserves_state(repeated, "repeated initialization")
+    repeated.close()
 
 
 def test_constraints_and_guards(directory: pathlib.Path) -> None:
@@ -138,6 +171,94 @@ def test_constraints_and_guards(directory: pathlib.Path) -> None:
     expect_integrity_error(
         lambda: connection.execute("UPDATE incidents SET target_key='changed' WHERE incident_id='inc-synthetic'"),
         "incident identity guard did not fire",
+    )
+    connection.rollback()
+    connection.close()
+
+
+def test_integer_storage_and_boundaries(directory: pathlib.Path) -> None:
+    connection = initialize_fresh(directory / "integer-types.sqlite")
+    insert_incident(connection)
+    int64_min = -9_223_372_036_854_775_808
+    int64_max = 9_223_372_036_854_775_807
+    connection.execute(
+        "INSERT INTO evidence VALUES(?,?,?,?,?,?)",
+        ("inc-synthetic", "ev-min-time", int64_max, int64_min, "Process", "{}"),
+    )
+    connection.execute(
+        "INSERT INTO evidence VALUES(?,?,?,?,?,?)",
+        ("inc-synthetic", "ev-max-time", int64_max - 1, int64_max, "Http", "{}"),
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO incidents(incident_id,target_key,record_version,incident_revision,status,kind,detected_at_ms) "
+            "VALUES('inc-fractional-version','target-fractional',1.5,1,'Detected','DatabaseCheckFailed',0)"
+        ),
+        "fractional record_version accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO incidents(incident_id,target_key,record_version,incident_revision,status,kind,detected_at_ms) "
+            "VALUES('inc-fractional-text-version','target-text-version','1.5',1,'Detected','DatabaseCheckFailed',0)"
+        ),
+        "text-coerced fractional record_version accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO incidents(incident_id,target_key,record_version,incident_revision,status,kind,detected_at_ms) "
+            "VALUES('inc-fractional-revision','target-revision',1,1.5,'Detected','DatabaseCheckFailed',0)"
+        ),
+        "fractional incident_revision accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO incidents(incident_id,target_key,record_version,incident_revision,status,kind,detected_at_ms) "
+            "VALUES('inc-fractional-time','target-time',1,1,'Detected','DatabaseCheckFailed',1.5)"
+        ),
+        "fractional timestamp accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO evidence VALUES('inc-synthetic','ev-fractional-ordinal',0.5,100,'Process','{}')"
+        ),
+        "fractional ordinal accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO evidence VALUES('inc-synthetic','ev-fractional-text-ordinal','0.5',100,'Process','{}')"
+        ),
+        "text-coerced fractional ordinal accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO evidence VALUES('inc-synthetic','ev-fractional-time',4,100.5,'Process','{}')"
+        ),
+        "fractional evidence timestamp accepted",
+    )
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO evidence VALUES('inc-synthetic','ev-fractional-text-time',5,'100.5','Process','{}')"
+        ),
+        "text-coerced fractional timestamp accepted",
+    )
+    require(
+        connection.execute(
+            "SELECT typeof(ordinal), typeof(observed_at_ms) FROM evidence WHERE evidence_id='ev-min-time'"
+        ).fetchone() == ("integer", "integer"),
+        "signed boundary values were not stored as SQLite INTEGER",
+    )
+    require(
+        connection.execute("SELECT evidence_id FROM evidence WHERE incident_id=? AND ordinal=?", ("inc-synthetic", int64_max)).fetchone()
+        == ("ev-min-time",),
+        "INT64_MAX ordinal did not round-trip",
+    )
+    connection.execute(
+        "INSERT INTO evidence VALUES('inc-synthetic','9223372036854775807',6,0,'Process','{}')"
+    )
+    require(
+        connection.execute("SELECT typeof(evidence_id) FROM evidence WHERE evidence_id='9223372036854775807'").fetchone()
+        == ("text",),
+        "numeric-looking identifier was not retained as TEXT",
     )
     connection.rollback()
     connection.close()
@@ -334,6 +455,41 @@ def test_reopen_ordering(directory: pathlib.Path) -> None:
     reopened.close()
 
 
+def test_version_upper_bound_and_atomic_rejection(directory: pathlib.Path) -> None:
+    connection = initialize_fresh(directory / "version-bound.sqlite")
+    seed_ordered_fixture(connection)
+    int64_max = 9_223_372_036_854_775_807
+    connection.execute("UPDATE incidents SET record_version=? WHERE incident_id='inc-synthetic'", (int64_max - 1,))
+    connection.execute(
+        "INSERT INTO record_history VALUES('inc-synthetic',?,?,?)",
+        (int64_max - 1, 1000, '{"recordVersion":9223372036854775806}'),
+    )
+    connection.execute(
+        "INSERT INTO prepared_attempt_terminations VALUES(?,?,?,?,?,?)",
+        ("attempt-a", "inc-synthetic", 0, 500, int64_max - 1, "PlanCancelled"),
+    )
+    require(
+        connection.execute("SELECT record_version FROM incidents WHERE incident_id='inc-synthetic'").fetchone()
+        == (int64_max,),
+        "INT64_MAX-1 did not increment to INT64_MAX",
+    )
+    connection.execute(
+        "INSERT INTO record_history VALUES('inc-synthetic',?,?,?)",
+        (int64_max, 1001, '{"recordVersion":9223372036854775807}'),
+    )
+    before = database_snapshot(connection)
+    expect_integrity_error(
+        lambda: connection.execute(
+            "INSERT INTO prepared_attempt_terminations VALUES(?,?,?,?,?,?)",
+            ("attempt-z", "inc-synthetic", 1, 501, int64_max, "PlanExpired"),
+        ),
+        "recordVersion overflow beyond INT64_MAX was accepted",
+    )
+    require(database_snapshot(connection) == before, "overflow rejection modified version, related rows or history")
+    connection.rollback()
+    connection.close()
+
+
 def test_history_guards(directory: pathlib.Path) -> None:
     connection = initialize_fresh(directory / "history.sqlite")
     insert_incident(connection)
@@ -362,12 +518,14 @@ def test_history_guards(directory: pathlib.Path) -> None:
 def run() -> int:
     tests: tuple[tuple[str, Callable[[pathlib.Path], None]], ...] = (
         ("S01 fresh initialization", test_fresh_initialization),
-        ("S02 non-empty refusal", test_nonempty_refusal),
+        ("S02 rejected initialization preserves state", test_initialization_refusal),
         ("S03 constraints and guards", test_constraints_and_guards),
-        ("S04 ordinal constraints", test_ordinal_constraints),
-        ("S05 nested and collection ordinal conflicts", test_nested_and_collection_ordinal_conflicts),
-        ("S06 close/reopen ordering", test_reopen_ordering),
-        ("S07 immutable history guards", test_history_guards),
+        ("S04 integer storage types and boundaries", test_integer_storage_and_boundaries),
+        ("S05 ordinal constraints", test_ordinal_constraints),
+        ("S06 nested and collection ordinal conflicts", test_nested_and_collection_ordinal_conflicts),
+        ("S07 close/reopen ordering", test_reopen_ordering),
+        ("S08 recordVersion upper bound and overflow rejection", test_version_upper_bound_and_atomic_rejection),
+        ("S09 immutable history guards", test_history_guards),
     )
     passed = 0
     failed = 0

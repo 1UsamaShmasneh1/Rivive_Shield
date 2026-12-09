@@ -1,52 +1,50 @@
 -- RS-24 Incident SQLite schema v1 REVIEW PROPOSAL ONLY; NOT APPROVED.
--- Source basis: candidate incident_proposed.sql at 64de5872cf3b97319e60c0d2f0c08e20ac8f2990.
+-- Source basis: candidate incident_proposed.sql, identical Git blob at
+-- 2f9267f23a058f3a6f6cdd29d240e6adf65129da and 64de5872cf3b97319e60c0d2f0c08e20ac8f2990.
 -- This is not a production initializer and does not authorize dispatch or Incident persistence.
--- Run only against a brand-new temporary SQLite database after the caller verifies no user
--- objects exist and PRAGMA user_version=0. The SQL guard independently rejects existing objects.
--- Every application connection must enable and verify PRAGMA foreign_keys=ON before BEGIN.
---
--- Safe-initialization guard: within the transaction, only this guard table and trigger may
--- exist before the test insert. Any pre-existing user table/view/trigger causes RAISE(ABORT).
--- CREATE collisions also fail; there is no DROP/REPLACE or IF NOT EXISTS migration behavior.
+-- Run only against a brand-new file created exclusively by the caller. The caller must
+-- preflight user_version=0, no user objects/data, and foreign_keys=ON before running this file.
+-- This TEMP preflight trigger independently rejects a nonzero main.user_version or any main
+-- schema object before persistent DDL. TEMP objects disappear with the connection.
+-- CREATE collisions fail; there is no DROP/REPLACE or IF NOT EXISTS migration behavior.
 PRAGMA foreign_keys = ON;
+CREATE TEMP TABLE rs24_v1_init_guard (guard_value INTEGER NOT NULL);
+CREATE TEMP TRIGGER rs24_v1_init_guard_check
+BEFORE INSERT ON rs24_v1_init_guard
+WHEN (SELECT user_version FROM pragma_user_version) <> 0
+  OR EXISTS (
+	SELECT 1 FROM main.sqlite_master
+	WHERE type IN ('table', 'view', 'index', 'trigger')
+	  AND name NOT LIKE 'sqlite_%'
+  )
+BEGIN
+	SELECT RAISE(ABORT, 'incident_schema_requires_new_empty_database_user_version_zero');
+END;
+INSERT INTO rs24_v1_init_guard(guard_value) VALUES (1);
+DROP TRIGGER rs24_v1_init_guard_check;
+DROP TABLE rs24_v1_init_guard;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
 BEGIN IMMEDIATE;
 
-CREATE TABLE __rs24_v1_init_guard (
-	guard_value INTEGER NOT NULL CHECK (guard_value = 1)
-);
-CREATE TRIGGER __rs24_v1_init_guard_empty_database
-BEFORE INSERT ON __rs24_v1_init_guard
-WHEN (
-	SELECT COUNT(*)
-	FROM sqlite_master
-	WHERE type IN ('table', 'view', 'trigger')
-	  AND name NOT LIKE 'sqlite_%'
-) <> 2
-BEGIN
-	SELECT RAISE(ABORT, 'incident_schema_requires_empty_database');
-END;
-INSERT INTO __rs24_v1_init_guard(guard_value) VALUES (1);
-DROP TRIGGER __rs24_v1_init_guard_empty_database;
-DROP TABLE __rs24_v1_init_guard;
-
 CREATE TABLE incident_schema_version (
-	singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-	version INTEGER NOT NULL CHECK (version = 1)
+	singleton INTEGER PRIMARY KEY CHECK (typeof(singleton) = 'integer' AND singleton = 1),
+	version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version = 1)
 );
 
 CREATE TABLE incidents (
-	incident_id TEXT PRIMARY KEY NOT NULL,
-	target_key TEXT NOT NULL,
-	record_version INTEGER NOT NULL CHECK (record_version > 0),
-	incident_revision INTEGER NOT NULL CHECK (incident_revision > 0),
+	incident_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(incident_id) = 'text'),
+	target_key TEXT NOT NULL CHECK (typeof(target_key) = 'text'),
+	record_version INTEGER NOT NULL CHECK (typeof(record_version) = 'integer' AND record_version > 0 AND record_version <= 9223372036854775807),
+	incident_revision INTEGER NOT NULL CHECK (typeof(incident_revision) = 'integer' AND incident_revision > 0 AND incident_revision <= 9223372036854775807),
 	status TEXT NOT NULL CHECK (status IN (
 		'Detected', 'Diagnosing', 'AwaitingApproval', 'Executing', 'Verifying',
 		'Recovered', 'Declined', 'Unresolved', 'NeedsReview'
 	)),
 	kind TEXT NOT NULL,
-	detected_at_ms INTEGER NOT NULL,
-	closed_at_ms INTEGER,
-	unresolved_effects INTEGER NOT NULL DEFAULT 0 CHECK (unresolved_effects IN (0, 1)),
+	detected_at_ms INTEGER NOT NULL CHECK (typeof(detected_at_ms) = 'integer'),
+	closed_at_ms INTEGER CHECK (closed_at_ms IS NULL OR typeof(closed_at_ms) = 'integer'),
+	unresolved_effects INTEGER NOT NULL DEFAULT 0 CHECK (typeof(unresolved_effects) = 'integer' AND unresolved_effects IN (0, 1)),
 	CHECK (
 		closed_at_ms IS NULL OR
 		(status IN ('Recovered', 'Declined', 'Unresolved') AND unresolved_effects = 0)
@@ -57,9 +55,9 @@ CREATE UNIQUE INDEX one_open_incident_per_target
 
 CREATE TABLE evidence (
 	incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
-	evidence_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	observed_at_ms INTEGER NOT NULL,
+	evidence_id TEXT NOT NULL CHECK (typeof(evidence_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	observed_at_ms INTEGER NOT NULL CHECK (typeof(observed_at_ms) = 'integer'),
 	kind TEXT NOT NULL,
 	metadata_json TEXT NOT NULL,
 	PRIMARY KEY (incident_id, evidence_id),
@@ -69,12 +67,12 @@ CREATE TABLE evidence (
 CREATE TABLE plans (
 	incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
 	plan_id TEXT NOT NULL,
-	plan_revision INTEGER NOT NULL CHECK (plan_revision > 0),
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+	plan_revision INTEGER NOT NULL CHECK (typeof(plan_revision) = 'integer' AND plan_revision > 0 AND plan_revision <= 9223372036854775807),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
 	action TEXT NOT NULL CHECK (action IN ('StartStoppedOwnedTarget', 'ForceStopOwnedTarget')),
 	target_identity_json TEXT NOT NULL,
-	created_at_ms INTEGER NOT NULL,
-	expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms),
+	created_at_ms INTEGER NOT NULL CHECK (typeof(created_at_ms) = 'integer'),
+	expires_at_ms INTEGER NOT NULL CHECK (typeof(expires_at_ms) = 'integer' AND expires_at_ms > created_at_ms),
 	explanation TEXT NOT NULL,
 	PRIMARY KEY (incident_id, plan_id, plan_revision),
 	UNIQUE (incident_id, ordinal)
@@ -83,9 +81,9 @@ CREATE TABLE plans (
 CREATE TABLE plan_evidence (
 	incident_id TEXT NOT NULL,
 	plan_id TEXT NOT NULL,
-	plan_revision INTEGER NOT NULL,
-	evidence_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+	plan_revision INTEGER NOT NULL CHECK (typeof(plan_revision) = 'integer' AND plan_revision > 0 AND plan_revision <= 9223372036854775807),
+	evidence_id TEXT NOT NULL CHECK (typeof(evidence_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
 	PRIMARY KEY (incident_id, plan_id, plan_revision, evidence_id),
 	UNIQUE (incident_id, plan_id, plan_revision, ordinal),
 	FOREIGN KEY (incident_id, plan_id, plan_revision)
@@ -95,15 +93,15 @@ CREATE TABLE plan_evidence (
 );
 
 CREATE TABLE approvals (
-	approval_id TEXT PRIMARY KEY NOT NULL,
-	incident_id TEXT NOT NULL,
-	plan_id TEXT NOT NULL,
-	plan_revision INTEGER NOT NULL,
-	incident_revision INTEGER NOT NULL CHECK (incident_revision > 0),
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+	approval_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(approval_id) = 'text'),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	plan_id TEXT NOT NULL CHECK (typeof(plan_id) = 'text'),
+	plan_revision INTEGER NOT NULL CHECK (typeof(plan_revision) = 'integer' AND plan_revision > 0 AND plan_revision <= 9223372036854775807),
+	incident_revision INTEGER NOT NULL CHECK (typeof(incident_revision) = 'integer' AND incident_revision > 0 AND incident_revision <= 9223372036854775807),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
 	decision TEXT NOT NULL CHECK (decision IN ('Approve', 'Reject')),
-	decided_at_ms INTEGER NOT NULL,
-	operator_label TEXT NOT NULL,
+	decided_at_ms INTEGER NOT NULL CHECK (typeof(decided_at_ms) = 'integer'),
+	operator_label TEXT NOT NULL CHECK (typeof(operator_label) = 'text'),
 	UNIQUE (incident_id, plan_id, plan_revision, approval_id),
 	UNIQUE (incident_id, ordinal),
 	FOREIGN KEY (incident_id, plan_id, plan_revision)
@@ -111,15 +109,15 @@ CREATE TABLE approvals (
 );
 
 CREATE TABLE attempts (
-	attempt_id TEXT PRIMARY KEY NOT NULL,
-	incident_id TEXT NOT NULL,
-	plan_id TEXT NOT NULL,
-	plan_revision INTEGER NOT NULL,
-	approval_id TEXT NOT NULL UNIQUE,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+	attempt_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(attempt_id) = 'text'),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	plan_id TEXT NOT NULL CHECK (typeof(plan_id) = 'text'),
+	plan_revision INTEGER NOT NULL CHECK (typeof(plan_revision) = 'integer' AND plan_revision > 0 AND plan_revision <= 9223372036854775807),
+	approval_id TEXT NOT NULL UNIQUE CHECK (typeof(approval_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
 	status TEXT NOT NULL CHECK (status IN ('Prepared', 'Dispatching', 'Succeeded', 'Failed', 'Uncertain')),
-	prepared_at_ms INTEGER NOT NULL,
-	dispatch_claimed_at_ms INTEGER,
+	prepared_at_ms INTEGER NOT NULL CHECK (typeof(prepared_at_ms) = 'integer'),
+	dispatch_claimed_at_ms INTEGER CHECK (dispatch_claimed_at_ms IS NULL OR typeof(dispatch_claimed_at_ms) = 'integer'),
 	UNIQUE (incident_id, attempt_id),
 	UNIQUE (incident_id, ordinal),
 	UNIQUE (incident_id, plan_id, plan_revision),
@@ -132,10 +130,10 @@ CREATE TABLE attempts (
 );
 
 CREATE TABLE dispatch_claims (
-	attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES attempts(attempt_id),
-	incident_id TEXT NOT NULL,
-	expected_record_version INTEGER NOT NULL CHECK (expected_record_version > 0),
-	claimed_at_ms INTEGER NOT NULL,
+	attempt_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(attempt_id) = 'text') REFERENCES attempts(attempt_id),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	expected_record_version INTEGER NOT NULL CHECK (typeof(expected_record_version) = 'integer' AND expected_record_version > 0 AND expected_record_version <= 9223372036854775807),
+	claimed_at_ms INTEGER NOT NULL CHECK (typeof(claimed_at_ms) = 'integer'),
 	FOREIGN KEY (incident_id, attempt_id) REFERENCES attempts(incident_id, attempt_id)
 );
 
@@ -160,11 +158,11 @@ BEGIN
 END;
 
 CREATE TABLE prepared_attempt_terminations (
-	attempt_id TEXT PRIMARY KEY NOT NULL,
-	incident_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	terminated_at_ms INTEGER NOT NULL,
-	expected_record_version INTEGER NOT NULL CHECK (expected_record_version > 0),
+	attempt_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(attempt_id) = 'text'),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	terminated_at_ms INTEGER NOT NULL CHECK (typeof(terminated_at_ms) = 'integer'),
+	expected_record_version INTEGER NOT NULL CHECK (typeof(expected_record_version) = 'integer' AND expected_record_version > 0 AND expected_record_version <= 9223372036854775807),
 	reason_code TEXT NOT NULL CHECK (reason_code IN (
 		'PlanCancelled', 'PlanInvalidated', 'PlanExpired', 'ControllerRestart'
 	)),
@@ -208,22 +206,22 @@ BEGIN SELECT RAISE(ABORT, 'immutable_history'); END;
 CREATE TABLE execution_observations (
 	incident_id TEXT NOT NULL,
 	attempt_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
 	outcome TEXT NOT NULL CHECK (outcome IN ('Applied', 'KnownFailure', 'Uncertain')),
 	resulting_process_json TEXT,
 	failure_json TEXT,
-	finished_at_ms INTEGER NOT NULL,
+	finished_at_ms INTEGER NOT NULL CHECK (typeof(finished_at_ms) = 'integer'),
 	PRIMARY KEY (incident_id, attempt_id),
 	UNIQUE (incident_id, ordinal),
 	FOREIGN KEY (incident_id, attempt_id) REFERENCES attempts(incident_id, attempt_id)
 );
 
 CREATE TABLE verification_batches (
-	verification_id TEXT PRIMARY KEY NOT NULL,
-	incident_id TEXT NOT NULL,
-	attempt_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	checked_at_ms INTEGER NOT NULL,
+	verification_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(verification_id) = 'text'),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	attempt_id TEXT NOT NULL CHECK (typeof(attempt_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	checked_at_ms INTEGER NOT NULL CHECK (typeof(checked_at_ms) = 'integer'),
 	process_check TEXT NOT NULL CHECK (process_check IN ('Passed', 'Failed', 'Inconclusive', 'NotRun')),
 	database_check TEXT NOT NULL CHECK (database_check IN ('Passed', 'Failed', 'Inconclusive', 'NotRun')),
 	functional_check TEXT NOT NULL CHECK (functional_check IN ('Passed', 'Failed', 'Inconclusive', 'NotRun')),
@@ -234,31 +232,31 @@ CREATE TABLE verification_batches (
 );
 
 CREATE TABLE rule_audits (
-	audit_id TEXT PRIMARY KEY NOT NULL,
-	incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	ruleset_version TEXT NOT NULL,
-	matched_rule_id TEXT,
-	evaluated_at_ms INTEGER NOT NULL,
-	metadata_json TEXT NOT NULL,
+	audit_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(audit_id) = 'text'),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text') REFERENCES incidents(incident_id),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	ruleset_version TEXT NOT NULL CHECK (typeof(ruleset_version) = 'text'),
+	matched_rule_id TEXT CHECK (matched_rule_id IS NULL OR typeof(matched_rule_id) = 'text'),
+	evaluated_at_ms INTEGER NOT NULL CHECK (typeof(evaluated_at_ms) = 'integer'),
+	metadata_json TEXT NOT NULL CHECK (typeof(metadata_json) = 'text'),
 	UNIQUE (incident_id, ordinal),
 	UNIQUE (incident_id, audit_id)
 );
 CREATE TABLE rule_audit_evidence_refs (
-	incident_id TEXT NOT NULL,
-	audit_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	evidence_id TEXT NOT NULL,
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	audit_id TEXT NOT NULL CHECK (typeof(audit_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	evidence_id TEXT NOT NULL CHECK (typeof(evidence_id) = 'text'),
 	PRIMARY KEY (audit_id, ordinal),
 	FOREIGN KEY (incident_id, audit_id) REFERENCES rule_audits(incident_id, audit_id),
 	FOREIGN KEY (incident_id, evidence_id) REFERENCES evidence(incident_id, evidence_id)
 );
 
 CREATE TABLE verification_evidence (
-	verification_id TEXT NOT NULL,
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	incident_id TEXT NOT NULL,
-	evidence_id TEXT NOT NULL,
+	verification_id TEXT NOT NULL CHECK (typeof(verification_id) = 'text'),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text'),
+	evidence_id TEXT NOT NULL CHECK (typeof(evidence_id) = 'text'),
 	PRIMARY KEY (verification_id, ordinal),
 	FOREIGN KEY (incident_id, verification_id)
 		REFERENCES verification_batches(incident_id, verification_id),
@@ -266,19 +264,19 @@ CREATE TABLE verification_evidence (
 );
 
 CREATE TABLE accepted_events (
-	event_id TEXT PRIMARY KEY NOT NULL,
-	incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
-	ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-	canonical_payload_hash TEXT NOT NULL,
-	accepted_at_ms INTEGER NOT NULL,
+	event_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(event_id) = 'text'),
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text') REFERENCES incidents(incident_id),
+	ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
+	canonical_payload_hash TEXT NOT NULL CHECK (typeof(canonical_payload_hash) = 'text'),
+	accepted_at_ms INTEGER NOT NULL CHECK (typeof(accepted_at_ms) = 'integer'),
 	UNIQUE (incident_id, ordinal)
 );
 
 CREATE TABLE record_history (
-	incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
-	record_version INTEGER NOT NULL CHECK (record_version > 0),
-	committed_at_ms INTEGER NOT NULL,
-	canonical_record_json TEXT NOT NULL,
+	incident_id TEXT NOT NULL CHECK (typeof(incident_id) = 'text') REFERENCES incidents(incident_id),
+	record_version INTEGER NOT NULL CHECK (typeof(record_version) = 'integer' AND record_version > 0 AND record_version <= 9223372036854775807),
+	committed_at_ms INTEGER NOT NULL CHECK (typeof(committed_at_ms) = 'integer'),
+	canonical_record_json TEXT NOT NULL CHECK (typeof(canonical_record_json) = 'text'),
 	PRIMARY KEY (incident_id, record_version)
 );
 CREATE TRIGGER validate_history_version_key
