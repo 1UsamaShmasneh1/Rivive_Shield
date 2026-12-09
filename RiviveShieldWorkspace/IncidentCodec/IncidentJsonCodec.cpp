@@ -38,7 +38,6 @@ Json ToJson(bool value);
 Json ToJson(std::uint64_t value);
 Json ToJson(unsigned value);
 Json ToJson(std::uint16_t value);
-Json ToJson(std::int64_t value);
 Json ToJson(std::chrono::microseconds value);
 Json ToJson(p3::UtcTime value);
 Json ToJson(const p3::Error& value);
@@ -548,7 +547,6 @@ Json ToJson(bool value) { return Boolean(value); }
 Json ToJson(std::uint64_t value) { return Unsigned(value); }
 Json ToJson(unsigned value) { return Unsigned(value); }
 Json ToJson(std::uint16_t value) { return Unsigned(value); }
-Json ToJson(std::int64_t value) { return Signed(value); }
 Json ToJson(std::chrono::microseconds value) {
 	using Rep = std::chrono::microseconds::rep;
 	static_assert(std::is_integral_v<Rep> && std::is_signed_v<Rep> && sizeof(Rep) <= sizeof(std::int64_t));

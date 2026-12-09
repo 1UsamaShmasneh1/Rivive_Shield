@@ -110,7 +110,11 @@ void TestIntegerBoundaries() {
 
 	auto maxTime = kReference;
 	ReplaceOnce(maxTime, "\"detectedAt\":1735689600000", "\"detectedAt\":9223372036854775807");
-	Require(codec::Decode(maxTime).incident.detectedAt.time_since_epoch().count() == std::numeric_limits<std::int64_t>::max(), "int64 timestamp maximum was not preserved");
+	const auto decodedMaxTime = codec::Decode(maxTime);
+	Require(decodedMaxTime.incident.detectedAt.time_since_epoch().count() == std::numeric_limits<std::int64_t>::max(), "int64 timestamp maximum was not preserved");
+	const auto maxTimeBytes = codec::Encode(decodedMaxTime);
+	Require(maxTimeBytes.find("\"detectedAt\":9223372036854775807") != std::string::npos, "int64 timestamp maximum was not serialized exactly");
+	Require(codec::Decode(maxTimeBytes).incident.detectedAt.time_since_epoch().count() == std::numeric_limits<std::int64_t>::max(), "int64 timestamp maximum did not round-trip");
 	ReplaceOnce(maxTime, "9223372036854775807", "9223372036854775808");
 	RequireThrows([&] { (void)codec::Decode(maxTime); }, "timestamp overflow was accepted");
 
@@ -128,7 +132,11 @@ void TestIntegerBoundaries() {
 
 	auto minTime = kReference;
 	ReplaceOnce(minTime, "\"detectedAt\":1735689600000", "\"detectedAt\":-9223372036854775808");
-	Require(codec::Decode(minTime).incident.detectedAt.time_since_epoch().count() == std::numeric_limits<std::int64_t>::min(), "int64 timestamp minimum was not preserved");
+	const auto decodedMinTime = codec::Decode(minTime);
+	Require(decodedMinTime.incident.detectedAt.time_since_epoch().count() == std::numeric_limits<std::int64_t>::min(), "int64 timestamp minimum was not preserved");
+	const auto minTimeBytes = codec::Encode(decodedMinTime);
+	Require(minTimeBytes.find("\"detectedAt\":-9223372036854775808") != std::string::npos, "int64 timestamp minimum was not serialized exactly");
+	Require(codec::Decode(minTimeBytes).incident.detectedAt.time_since_epoch().count() == std::numeric_limits<std::int64_t>::min(), "int64 timestamp minimum did not round-trip");
 	ReplaceOnce(minTime, "-9223372036854775808", "-9223372036854775809");
 	RequireThrows([&] { (void)codec::Decode(minTime); }, "timestamp underflow was accepted");
 
