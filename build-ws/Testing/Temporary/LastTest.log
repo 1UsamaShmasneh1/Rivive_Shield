@@ -1,3 +1,67 @@
-Start testing: Dec 10 01:27 Jerusalem Standard Time
+Start testing: Dec 10 01:34 Jerusalem Standard Time
 ----------------------------------------------------------
-End testing: Dec 10 01:27 Jerusalem Standard Time
+1/4 Testing: rs25_catalogue_checks
+1/4 Test: rs25_catalogue_checks
+Command: "C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/Debug/rs25_catalogue_checks.exe"
+Directory: C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis
+"rs25_catalogue_checks" start time: Dec 10 01:34 Jerusalem Standard Time
+Output:
+----------------------------------------------------------
+16 passed, 0 failed
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"rs25_catalogue_checks" end time: Dec 10 01:34 Jerusalem Standard Time
+"rs25_catalogue_checks" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/4 Testing: rs25_proposal_checks
+2/4 Test: rs25_proposal_checks
+Command: "C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/Debug/rs25_proposal_checks.exe"
+Directory: C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis
+"rs25_proposal_checks" start time: Dec 10 01:34 Jerusalem Standard Time
+Output:
+----------------------------------------------------------
+9 passed, 0 failed
+<end of output>
+Test time =   0.09 sec
+----------------------------------------------------------
+Test Passed.
+"rs25_proposal_checks" end time: Dec 10 01:34 Jerusalem Standard Time
+"rs25_proposal_checks" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/4 Testing: rs25_win_proof_checks
+3/4 Test: rs25_win_proof_checks
+Command: "C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/Debug/rs25_win_proof_checks.exe"
+Directory: C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis
+"rs25_win_proof_checks" start time: Dec 10 01:34 Jerusalem Standard Time
+Output:
+----------------------------------------------------------
+Windows RS-25 Proof Suite: 16 passed, 0 failed
+<end of output>
+Test time =   1.26 sec
+----------------------------------------------------------
+Test Passed.
+"rs25_win_proof_checks" end time: Dec 10 01:34 Jerusalem Standard Time
+"rs25_win_proof_checks" time elapsed: 00:00:01
+----------------------------------------------------------
+
+4/4 Testing: rs25_workspace_integration_checks
+4/4 Test: rs25_workspace_integration_checks
+Command: "C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/Debug/rs25_workspace_integration_checks.exe"
+Directory: C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis
+"rs25_workspace_integration_checks" start time: Dec 10 01:34 Jerusalem Standard Time
+Output:
+----------------------------------------------------------
+Workspace Integration Suite: 5 passed, 0 failed
+<end of output>
+Test time =   0.12 sec
+----------------------------------------------------------
+Test Passed.
+"rs25_workspace_integration_checks" end time: Dec 10 01:34 Jerusalem Standard Time
+"rs25_workspace_integration_checks" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 10 01:34 Jerusalem Standard Time
