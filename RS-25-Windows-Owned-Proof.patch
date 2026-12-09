@@ -1,0 +1,1315 @@
+﻿From f5f0823e733d0535efaf77ada43f106f1d6ff8bb Mon Sep 17 00:00:00 2001
+From: sh-shehabGS <wtr7trwhcv@privaterelay.appleid.com>
+Date: Wed, 9 Dec 2026 23:35:22 +0200
+Subject: [PATCH] Implement RS-25 Windows x64 owned process proof and loopback
+ attribution
+
+---
+ .../Diagnosis/CMakeLists.txt                  |  40 +++
+ .../Diagnosis/CompiledRuleCatalogue.cpp       | 113 ++++++
+ .../Diagnosis/CompiledRuleCatalogue.h         |  29 ++
+ .../Diagnosis/CompiledRuleCatalogueTests.cpp  |  61 ++++
+ .../Diagnosis/DiagnosisProposal.cpp           |  38 ++
+ .../Diagnosis/DiagnosisProposal.h             |  15 +
+ .../Diagnosis/DiagnosisProposalTests.cpp      |  63 ++++
+ .../Diagnosis/OwnedDiagnosisBridge.cpp        | 167 +++++++++
+ .../Diagnosis/OwnedDiagnosisBridge.h          |  35 ++
+ .../Diagnosis/WindowsConnectionObserver.cpp   | 102 ++++++
+ .../Diagnosis/WindowsOwnedDemoProcess.cpp     | 340 ++++++++++++++++++
+ .../Diagnosis/WindowsOwnedProofTests.cpp      | 204 +++++++++++
+ 12 files changed, 1207 insertions(+)
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/CMakeLists.txt
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.h
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogueTests.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.h
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/DiagnosisProposalTests.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.h
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/WindowsConnectionObserver.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/WindowsOwnedDemoProcess.cpp
+ create mode 100644 RiviveShieldWorkspace/Diagnosis/WindowsOwnedProofTests.cpp
+
+diff --git a/RiviveShieldWorkspace/Diagnosis/CMakeLists.txt b/RiviveShieldWorkspace/Diagnosis/CMakeLists.txt
+new file mode 100644
+index 0000000..db4d924
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/CMakeLists.txt
+@@ -0,0 +1,40 @@
++∩╗┐cmake_minimum_required(VERSION 3.10)
++project(RiviveShieldRS25Checks LANGUAGES CXX)
++set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD_REQUIRED ON)
++set(CMAKE_CXX_EXTENSIONS OFF)
++enable_testing()
++
++add_library(rs25_rules STATIC
++    CompiledRuleCatalogue.cpp
++    DiagnosisProposal.cpp
++)
++
++add_library(rs25_win_ownership STATIC
++    WindowsOwnedDemoProcess.cpp
++    WindowsConnectionObserver.cpp
++    OwnedDiagnosisBridge.cpp
++)
++target_link_libraries(rs25_win_ownership PUBLIC rs25_rules)
++if(WIN32)
++    target_link_libraries(rs25_win_ownership PUBLIC iphlpapi ws2_32)
++endif()
++
++add_executable(rs25_catalogue_checks CompiledRuleCatalogueTests.cpp)
++add_executable(rs25_proposal_checks DiagnosisProposalTests.cpp)
++add_executable(rs25_win_proof_checks WindowsOwnedProofTests.cpp)
++
++foreach(check rs25_catalogue_checks rs25_proposal_checks)
++    target_link_libraries(${check} PRIVATE rs25_rules)
++    add_test(NAME ${check} COMMAND ${check})
++endforeach()
++
++target_link_libraries(rs25_win_proof_checks PRIVATE rs25_win_ownership)
++add_test(NAME rs25_win_proof_checks COMMAND rs25_win_proof_checks)
++
++if(MSVC)
++    string(REGEX REPLACE "(^| )/W[0-4]( |$)" " " CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
++    foreach(target rs25_rules rs25_win_ownership rs25_catalogue_checks rs25_proposal_checks rs25_win_proof_checks)
++        target_compile_options(${target} PRIVATE /W4 /WX /permissive-)
++    endforeach()
++endif()
+diff --git a/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.cpp b/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.cpp
+new file mode 100644
+index 0000000..cb560c0
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.cpp
+@@ -0,0 +1,113 @@
++#include "CompiledRuleCatalogue.h"
++
++#include <algorithm>
++#include <set>
++#include <tuple>
++
++namespace rivive::rs25 {
++namespace {
++using namespace p3_draft;
++bool sameProcess(const ProcessIdentity& a, const ProcessIdentity& b) {
++    return std::tie(a.controllerSessionId, a.generation, a.processId, a.creationToken) ==
++           std::tie(b.controllerSessionId, b.generation, b.processId, b.creationToken);
++}
++auto flowKey(const FlowKey& f) {
++    return std::tie(f.clientAddress, f.clientPort, f.serverAddress, f.serverPort);
++}
++bool loopback(const std::string& address) { return address == "127.0.0.1"; }
++}
++
++Decision evaluate(const Input& in) {
++    Decision result{{"RS25-P3-R2-v1", std::nullopt, {}, in.now}, std::nullopt};
++    if (in.observationLimitExceeded || in.incident.status != IncidentStatus::Diagnosing ||
++        in.windowStart >= in.now || in.owned.controllerSessionId.empty() || in.owned.generation == 0 ||
++        in.owned.processId == 0 || in.owned.creationToken.empty() || in.loopbackPort == 0)
++        return result;
++    using Request = std::tuple<std::string, std::uint16_t, std::string, std::uint16_t, std::uint64_t>;
++    std::set<EvidenceId> ids;
++    std::set<Request> requests;
++    std::vector<EvidenceId> errors;
++    std::optional<EvidenceId> process, dbFailure;
++    std::optional<ProcessState> state;
++    bool healthyHttp = false;
++    const auto within = [&](UtcTime t) { return in.windowStart <= t && t <= in.now; };
++    for (const auto& ev : in.incident.evidence) {
++        if (ev.id.empty() || !within(ev.observedAt)) return result;
++        if (!ids.insert(ev.id).second) return result;
++        result.audit.evidenceRefs.push_back(ev.id);
++    }
++    for (const auto& ev : in.incident.evidence) {
++        switch (ev.kind) {
++        case EvidenceKind::Process: {
++            const auto* p = std::get_if<ProcessObservation>(&ev.observation);
++            if (!p || !sameProcess(in.owned, p->identity) || !within(p->observedAt) ||
++                p->controllerRequestedStop || (state && *state != p->state) ||
++                (p->state != ProcessState::Running && p->state != ProcessState::Exited))
++                return result;
++            state = p->state;
++            if (!process) process = ev.id;
++            break;
++        }
++        case EvidenceKind::Http: {
++            const auto* h = std::get_if<HttpObservation>(&ev.observation);
++            if (!h || !within(h->observedAt) || h->outcome != HttpOutcome::Completed ||
++                h->captureUncertain || !h->statusCode || h->requestOrdinal == 0 ||
++                *h->statusCode < 100 || *h->statusCode > 599 ||
++                h->flow.serverPort != in.loopbackPort || !loopback(h->flow.clientAddress) ||
++                !loopback(h->flow.serverAddress) || !h->ownerSnapshot ||
++                h->ownerSnapshot->attribution != Attribution::SnapshotCandidate ||
++                !h->ownerSnapshot->expectedTarget ||
++                !sameProcess(*h->ownerSnapshot->expectedTarget, in.owned) ||
++                flowKey(h->ownerSnapshot->flow) != flowKey(h->flow) ||
++                !within(h->ownerSnapshot->queryStartedAt) || !within(h->ownerSnapshot->queryFinishedAt) ||
++                h->ownerSnapshot->queryFinishedAt < h->ownerSnapshot->queryStartedAt ||
++                std::find(in.independentlyAttributedHttp.begin(), in.independentlyAttributedHttp.end(),
++                          ev.id) == in.independentlyAttributedHttp.end())
++                return result;
++            const Request key = std::tuple_cat(flowKey(h->flow), std::make_tuple(h->requestOrdinal));
++            if (!requests.insert(key).second) return result;
++            healthyHttp = healthyHttp || (*h->statusCode >= 200 && *h->statusCode < 300);
++            if (*h->statusCode >= 500) errors.push_back(ev.id);
++            break;
++        }
++        case EvidenceKind::Database: {
++            const auto* db = std::get_if<DatabaseCheck>(&ev.observation);
++            if (!db || in.configuredDatabaseKey.empty() || db->configuredDatabaseKey != in.configuredDatabaseKey ||
++                !sameProcess(db->checkedGeneration, in.owned) || !within(db->checkedAt))
++                return result;
++            if (db->integrity == CheckOutcome::Failed || db->foreignKeys == CheckOutcome::Failed)
++                if (!dbFailure) dbFailure = ev.id;
++            break;
++        }
++        default: return result;
++        }
++    }
++    switch (in.incident.kind) {
++    case IncidentKind::ProcessExited:
++        if (state == ProcessState::Exited && !healthyHttp && !dbFailure) {
++            result.audit.matchedRuleId = "RS25-R1";
++            result.audit.evidenceRefs = {*process};
++            result.proposedAction = ActionId::StartStoppedOwnedTarget;
++        }
++        break;
++    case IncidentKind::HttpErrorResponse:
++        if (state == ProcessState::Running && !healthyHttp && !dbFailure &&
++            in.repeatedErrorThreshold >= 2 && errors.size() >= in.repeatedErrorThreshold) {
++            result.audit.matchedRuleId = "RS25-R2";
++            result.audit.evidenceRefs = {*process};
++            result.audit.evidenceRefs.insert(result.audit.evidenceRefs.end(), errors.begin(), errors.end());
++            result.proposedAction = ActionId::ForceStopOwnedTarget;
++        }
++        break;
++    case IncidentKind::DatabaseCheckFailed:
++        if (dbFailure) {
++            result.audit.matchedRuleId = "RS25-R3";
++            result.audit.evidenceRefs = {*dbFailure};
++        }
++        break;
++    default: break;
++    }
++    return result;
++}
++
++} // namespace rivive::rs25
+diff --git a/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.h b/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.h
+new file mode 100644
+index 0000000..6ca6318
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogue.h
+@@ -0,0 +1,29 @@
++#pragma once
++
++#include "../../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts/p3_draft.hpp"
++
++namespace rivive::rs25 {
++
++// The caller provides the current owned generation and the reviewed window.
++// HTTP ownership is independently confirmed by the caller, not by the snapshot alone.
++struct Input {
++    const p3_draft::Incident& incident;
++    const p3_draft::ProcessIdentity& owned;
++    std::uint16_t loopbackPort;
++    std::string configuredDatabaseKey;
++    p3_draft::UtcTime windowStart;
++    p3_draft::UtcTime now;
++    const std::vector<p3_draft::EvidenceId>& independentlyAttributedHttp;
++    bool observationLimitExceeded;
++    std::size_t repeatedErrorThreshold;
++};
++
++struct Decision {
++    p3_draft::RuleAudit audit;
++    std::optional<p3_draft::ActionId> proposedAction;
++};
++
++// This function does not dispatch, persist plans, modify incident state, or authorize restart.
++Decision evaluate(const Input& input);
++
++} // namespace rivive::rs25
+diff --git a/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogueTests.cpp b/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogueTests.cpp
+new file mode 100644
+index 0000000..d82c241
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/CompiledRuleCatalogueTests.cpp
+@@ -0,0 +1,61 @@
++#include "CompiledRuleCatalogue.h"
++#include <iostream>
++
++using namespace rivive::p3_draft;
++int main() {
++    const UtcTime begin{std::chrono::milliseconds{100}};
++    const UtcTime at{std::chrono::milliseconds{120}};
++    const UtcTime end{std::chrono::milliseconds{200}};
++    const ProcessIdentity own{"session", 1, 10, "token"};
++    const FlowKey flow{"127.0.0.1", 50100, "127.0.0.1", 8080};
++    const auto process = [&](ProcessState state, bool requested = false) {
++        return Evidence{"proc", at, EvidenceKind::Process, ProcessObservation{own, state, at, {}, requested}};
++    };
++    const auto http = [&](const char* id, std::uint64_t ordinal, unsigned code) {
++        return Evidence{id, at, EvidenceKind::Http,
++            HttpObservation{flow, ordinal, HttpMethod::Get, HttpOutcome::Completed, code, {}, at, false,
++                ConnectionSnapshot{flow, at, at, own, Attribution::SnapshotCandidate}}};
++    };
++    const auto failDb = Evidence{"db", at, EvidenceKind::Database,
++        DatabaseCheck{CheckOutcome::Failed, CheckOutcome::Passed, true, at, "", own, "bookings"}};
++    const auto run = [&](IncidentKind k, std::vector<Evidence> all,
++                         std::vector<EvidenceId> verified = {"a", "b", "c"}, bool over = false,
++                         std::size_t threshold = 2) {
++        const Incident inc{"id", 1, IncidentStatus::Diagnosing, k, at, std::move(all), {}, {}, {}};
++        return rivive::rs25::evaluate({inc, own, 8080, "bookings", begin, end, verified, over, threshold});
++    };
++    unsigned passed = 0, failed = 0;
++    const auto check = [&](const char* name, bool ok) {
++        if (ok) { ++passed; } else { ++failed; std::cerr << name << "\n"; }
++    };
++    const auto running = process(ProcessState::Running);
++    const auto exited = process(ProcessState::Exited);
++    const auto a = http("a", 1, 503);
++    const auto b = http("b", 2, 503);
++    const auto healthy = http("c", 3, 200);
++    auto ran = run(IncidentKind::ProcessExited, {exited});
++    check("owned exit", ran.proposedAction == ActionId::StartStoppedOwnedTarget && ran.audit.matchedRuleId == "RS25-R1");
++    ran = run(IncidentKind::HttpErrorResponse, {running, a, b});
++    check("distinct errors", ran.proposedAction == ActionId::ForceStopOwnedTarget && ran.audit.evidenceRefs.size() == 3);
++    ran = run(IncidentKind::DatabaseCheckFailed, {failDb});
++    check("db failure no action", !ran.proposedAction && ran.audit.matchedRuleId == "RS25-R3");
++    check("operator requested stop", !run(IncidentKind::ProcessExited, {process(ProcessState::Exited, true)}).proposedAction);
++    check("transient", !run(IncidentKind::HttpErrorResponse, {running, a}).proposedAction);
++    check("same response new ID", !run(IncidentKind::HttpErrorResponse, {running, a, http("b", 1, 503)}).proposedAction);
++    check("same ID", !run(IncidentKind::HttpErrorResponse, {running, a, a}).proposedAction);
++    check("healthy present", !run(IncidentKind::HttpErrorResponse, {running, a, b, healthy}).proposedAction);
++    check("contradiction", !run(IncidentKind::ProcessExited, {exited, healthy}).proposedAction);
++    check("missing process", !run(IncidentKind::HttpErrorResponse, {a, b}).proposedAction);
++    check("snapshot only", !run(IncidentKind::HttpErrorResponse, {running, a, b}, {}).proposedAction);
++    check("limit", !run(IncidentKind::HttpErrorResponse, {running, a, b}, {"a", "b"}, true).proposedAction);
++    check("threshold 3", !run(IncidentKind::HttpErrorResponse, {running, a, b}, {"a", "b"}, false, 3).proposedAction);
++    check("unknown", !run(IncidentKind::Unknown, {exited}).proposedAction);
++    auto mixed = b;
++    std::get<HttpObservation>(mixed.observation).ownerSnapshot->expectedTarget->generation = 2;
++    check("mixed generation", !run(IncidentKind::HttpErrorResponse, {running, a, mixed}).proposedAction);
++    auto incomplete = b;
++    std::get<HttpObservation>(incomplete.observation).outcome = HttpOutcome::Incomplete;
++    check("incomplete", !run(IncidentKind::HttpErrorResponse, {running, a, incomplete}).proposedAction);
++    std::cout << passed << " passed, " << failed << " failed\n";
++    return failed == 0 ? 0 : 1;
++}
+diff --git a/RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.cpp b/RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.cpp
+new file mode 100644
+index 0000000..fd1483b
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.cpp
+@@ -0,0 +1,38 @@
++#include "DiagnosisProposal.h"
++#include <algorithm>
++#include <utility>
++
++namespace rivive::rs25 {
++using namespace p3_draft;
++
++Result<DiagnosisResult> buildProposal(const Input& in, const PlanId& id, Version revision,
++                                      UtcTime expires, const ValidatePlan& validate) {
++    if (in.incident.id.empty() || in.incident.status != IncidentStatus::Diagnosing)
++        return Error{ErrorCode::InvalidArgument, "An active diagnosis is required."};
++    auto decision = evaluate(in);
++    DiagnosisResult out{in.incident.kind, std::nullopt, std::move(decision.audit), {}};
++    if (!decision.proposedAction) {
++        out.explanation = out.audit.matchedRuleId == "RS25-R3"
++            ? "Database check failed; inspect the evidence. No repair is proposed."
++            : "Insufficient supported evidence for a repair proposal.";
++        return out;
++    }
++    if (id.empty() || revision == 0 || expires <= in.now || !validate)
++        return Error{ErrorCode::InvalidArgument, "Proposal identity, expiry or policy is invalid."};
++    if (std::any_of(in.incident.plans.begin(), in.incident.plans.end(),
++                    [&](const RepairPlan& plan) { return plan.id == id; }))
++        return Error{ErrorCode::Conflict, "Proposal identity already exists."};
++
++    out.explanation = *decision.proposedAction == ActionId::StartStoppedOwnedTarget
++        ? "The owned target exited. A bounded start is proposed for operator review."
++        : "Repeated HTTP server errors were observed on the owned generation. Stop is proposed for operator review.";
++    RepairPlan plan{id, in.incident.id, revision, *decision.proposedAction, in.owned,
++                    out.audit.evidenceRefs, in.now, expires, out.explanation};
++    auto policyResult = validate(plan, in.incident, in.now);
++    if (const auto* failure = std::get_if<Error>(&policyResult))
++        return *failure;
++    out.proposedPlan = std::move(plan);
++    return out;
++}
++
++} // namespace rivive::rs25
+diff --git a/RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.h b/RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.h
+new file mode 100644
+index 0000000..6977bd8
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/DiagnosisProposal.h
+@@ -0,0 +1,15 @@
++#pragma once
++#include "CompiledRuleCatalogue.h"
++
++namespace rivive::rs25 {
++
++// Internal bridge. The application must supply independently verified ownership/window facts
++// and an authoritative PlanPolicy validator. The bridge never creates approval or dispatches.
++using ValidatePlan = std::function<p3_draft::Status(
++    const p3_draft::RepairPlan&, const p3_draft::Incident&, p3_draft::UtcTime)>;
++
++p3_draft::Result<p3_draft::DiagnosisResult> buildProposal(
++    const Input& input, const p3_draft::PlanId& id, p3_draft::Version revision,
++    p3_draft::UtcTime expires, const ValidatePlan& validate);
++
++} // namespace rivive::rs25
+diff --git a/RiviveShieldWorkspace/Diagnosis/DiagnosisProposalTests.cpp b/RiviveShieldWorkspace/Diagnosis/DiagnosisProposalTests.cpp
+new file mode 100644
+index 0000000..6503ce9
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/DiagnosisProposalTests.cpp
+@@ -0,0 +1,63 @@
++#include "DiagnosisProposal.h"
++#include <iostream>
++
++using namespace rivive::p3_draft;
++int main() {
++    const UtcTime now{std::chrono::milliseconds{300}};
++    const UtcTime begin{std::chrono::milliseconds{100}};
++    const UtcTime at{std::chrono::milliseconds{200}};
++    const UtcTime expiry{std::chrono::milliseconds{500}};
++    const ProcessIdentity owned{"session-a", 3, 215, "test-creation"};
++    const std::vector<EvidenceId> knownHttp{};
++    Incident incident{"diagnosis-1", 1, IncidentStatus::Diagnosing, IncidentKind::ProcessExited,
++        at, {Evidence{"exit", at, EvidenceKind::Process,
++                ProcessObservation{owned, ProcessState::Exited, at, {}, false}}}, {}, {}, {}};
++    const rivive::rs25::Input input{incident, owned, 8080, "synthetic-db", begin, now, knownHttp, false, 2};
++    unsigned failed = 0, passed = 0, calls = 0;
++    const auto check = [&](const char* name, bool good) {
++        if (good) ++passed;
++        else { ++failed; std::cerr << name << "\n"; }
++    };
++    const auto accepted = [&](const RepairPlan& p, const Incident& i, UtcTime readNow) -> Status {
++        ++calls;
++        if (p.expectedProcess.generation != owned.generation || p.expectedProcess.creationToken != owned.creationToken ||
++            p.incidentId != i.id || p.evidenceRefs != std::vector<EvidenceId>{"exit"} || readNow != now)
++            return Error{ErrorCode::InvalidArgument, "Invalid synthetic contract."};
++        return std::monostate{};
++    };
++    const auto call = [&](const PlanId& id, Version v, UtcTime exp, const rivive::rs25::ValidatePlan& validator) {
++        return rivive::rs25::buildProposal(input, id, v, exp, validator);
++    };
++    auto result = call("new", 1, expiry, accepted);
++    const auto* value = std::get_if<DiagnosisResult>(&result);
++    check("typed guarded proposal", value && value->proposedPlan &&
++        value->proposedPlan->action == ActionId::StartStoppedOwnedTarget &&
++        value->proposedPlan->expiresAt == expiry && value->audit.matchedRuleId == "RS25-R1" && calls == 1);
++    check("read-only proposal", incident.status == IncidentStatus::Diagnosing &&
++        incident.revision == 1 && incident.plans.empty() && incident.approvals.empty());
++    result = call("expired", 1, now, accepted);
++    check("expired before policy", std::holds_alternative<Error>(result) && calls == 1);
++    result = call("zero-revision", 0, expiry, accepted);
++    check("zero revision", std::holds_alternative<Error>(result) && calls == 1);
++    result = call("no-policy", 1, expiry, {});
++    check("no policy", std::holds_alternative<Error>(result));
++    result = call("rejected", 1, expiry, [](const RepairPlan&, const Incident&, UtcTime) -> Status {
++        return Error{ErrorCode::NotOwner, "No owned target."};
++    });
++    auto* err = std::get_if<Error>(&result);
++    check("authoritative refusal preserved", err && err->code == ErrorCode::NotOwner);
++    incident.plans.push_back(RepairPlan{"duplicate", incident.id, 1, ActionId::StartStoppedOwnedTarget,
++        owned, {"exit"}, at, expiry, "old"});
++    result = call("duplicate", 2, expiry, accepted);
++    err = std::get_if<Error>(&result);
++    check("no reused plan identity", err && err->code == ErrorCode::Conflict && calls == 1);
++    incident.evidence.clear();
++    result = call("no-evidence", 1, expiry, accepted);
++    value = std::get_if<DiagnosisResult>(&result);
++    check("insufficient evidence returns no plan", value && !value->proposedPlan && calls == 1);
++    incident.status = IncidentStatus::AwaitingApproval;
++    result = call("wrong-state", 1, expiry, accepted);
++    check("plan not rebuilt outside diagnosis", std::holds_alternative<Error>(result) && calls == 1);
++    std::cout << passed << " passed, " << failed << " failed\n";
++    return failed ? 1 : 0;
++}
+diff --git a/RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.cpp b/RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.cpp
+new file mode 100644
+index 0000000..47811ff
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.cpp
+@@ -0,0 +1,167 @@
++∩╗┐#include "OwnedDiagnosisBridge.h"
++#include <algorithm>
++#include <utility>
++
++namespace rivive::rs25 {
++namespace {
++using namespace p3_draft;
++
++bool sameIdentity(const ProcessIdentity& a, const ProcessIdentity& b) {
++    return a.controllerSessionId == b.controllerSessionId &&
++           a.generation == b.generation &&
++           a.processId == b.processId &&
++           a.creationToken == b.creationToken;
++}
++
++bool sameFlow(const FlowKey& a, const FlowKey& b) {
++    return a.clientAddress == b.clientAddress &&
++           a.clientPort == b.clientPort &&
++           a.serverAddress == b.serverAddress &&
++           a.serverPort == b.serverPort;
++}
++} // namespace
++
++OwnedDiagnosisBridge::OwnedDiagnosisBridge(
++    OwnedDemoProcess& processOwner,
++    const ConnectionObserver& connectionObserver,
++    const PlanPolicy& policy)
++    : processOwner_(processOwner),
++      connectionObserver_(connectionObserver),
++      policy_(policy) {}
++
++Result<DiagnosisResult> OwnedDiagnosisBridge::diagnoseAndPropose(
++    const Incident& incident,
++    std::uint16_t loopbackPort,
++    const std::string& configuredDatabaseKey,
++    UtcTime windowStart,
++    UtcTime now,
++    bool observationLimitExceeded,
++    std::size_t repeatedErrorThreshold,
++    const PlanId& newPlanId,
++    Version newPlanRevision,
++    UtcTime expiresAt) {
++
++    auto liveObsResult = processOwner_.observe();
++    if (const auto* err = std::get_if<Error>(&liveObsResult)) {
++        return *err;
++    }
++    const auto& liveObs = std::get<ProcessObservation>(liveObsResult);
++    const ProcessIdentity& verifiedOwned = liveObs.identity;
++
++    if (verifiedOwned.controllerSessionId.empty() || verifiedOwned.generation == 0 ||
++        verifiedOwned.processId == 0 || verifiedOwned.creationToken.empty() ||
++        liveObs.state == ProcessState::Unknown || liveObs.state == ProcessState::NotStarted) {
++        return Error{ErrorCode::NotOwner, "No verified owned process generation is active."};
++    }
++
++    std::vector<EvidenceId> verifiedHttpIds;
++    for (const auto& ev : incident.evidence) {
++        if (ev.kind != EvidenceKind::Http) continue;
++        const auto* http = std::get_if<HttpObservation>(&ev.observation);
++        if (!http || !http->ownerSnapshot || !http->ownerSnapshot->expectedTarget) continue;
++
++        const auto& snap = *http->ownerSnapshot;
++        if (snap.attribution == Attribution::SnapshotCandidate &&
++            sameIdentity(*snap.expectedTarget, verifiedOwned) &&
++            sameFlow(snap.flow, http->flow) &&
++            http->flow.serverPort == loopbackPort &&
++            http->flow.clientAddress == "127.0.0.1" &&
++            http->flow.serverAddress == "127.0.0.1" &&
++            windowStart <= snap.queryStartedAt &&
++            snap.queryFinishedAt <= now &&
++            snap.queryStartedAt <= snap.queryFinishedAt) {
++
++            if (liveObs.state == ProcessState::Running) {
++                auto currentSnap = connectionObserver_.snapshot(http->flow, verifiedOwned);
++                if (const auto* snapErr = std::get_if<Error>(&currentSnap)) {
++                    if (snapErr->code == ErrorCode::NotOwner || snapErr->code == ErrorCode::OutcomeUncertain) {
++                        continue;
++                    }
++                }
++            }
++            verifiedHttpIds.push_back(ev.id);
++        }
++    }
++
++    const Input compiledInput{
++        incident,
++        verifiedOwned,
++        loopbackPort,
++        configuredDatabaseKey,
++        windowStart,
++        now,
++        verifiedHttpIds,
++        observationLimitExceeded,
++        repeatedErrorThreshold
++    };
++
++    const ValidatePlan policyValidator = [this](const RepairPlan& plan, const Incident& inc, UtcTime t) -> Status {
++        return policy_.validate(plan, inc, t);
++    };
++
++    return buildProposal(compiledInput, newPlanId, newPlanRevision, expiresAt, policyValidator);
++}
++
++Result<RepairPlan> OwnedDiagnosisBridge::proposePostStopStart(
++    const Incident& incident,
++    const ProcessIdentity& stoppedGeneration,
++    const std::string& configuredDatabaseKey,
++    const DatabaseCheck& freshDbCheck,
++    bool allPossibleWritersStopped,
++    UtcTime windowStart,
++    UtcTime now,
++    const PlanId& newStartPlanId,
++    Version newPlanRevision,
++    UtcTime expiresAt) {
++
++    if (incident.id.empty() || incident.status != IncidentStatus::NeedsReview) {
++        return Error{ErrorCode::Conflict, "Post-stop start requires incident in NeedsReview state."};
++    }
++    if (newStartPlanId.empty() || newPlanRevision == 0 || expiresAt <= now || windowStart >= now) {
++        return Error{ErrorCode::InvalidArgument, "Invalid start plan identity, revision, or timestamps."};
++    }
++    if (std::any_of(incident.plans.begin(), incident.plans.end(),
++                    [&](const RepairPlan& p) { return p.id == newStartPlanId; })) {
++        return Error{ErrorCode::Conflict, "Start plan ID must be distinct from prior plans."};
++    }
++    if (!allPossibleWritersStopped) {
++        return Error{ErrorCode::Conflict, "Cannot propose start while writers may still be active."};
++    }
++    auto obsResult = processOwner_.observe();
++    if (const auto* err = std::get_if<Error>(&obsResult)) {
++        return *err;
++    }
++    const auto& obs = std::get<ProcessObservation>(obsResult);
++    if (obs.state != ProcessState::Exited || !sameIdentity(obs.identity, stoppedGeneration)) {
++        return Error{ErrorCode::NotOwner, "Stopped process generation does not match confirmed exited owner."};
++    }
++    if (configuredDatabaseKey.empty() ||
++        freshDbCheck.configuredDatabaseKey != configuredDatabaseKey ||
++        !sameIdentity(freshDbCheck.checkedGeneration, stoppedGeneration) ||
++        !freshDbCheck.writersConfirmedStopped ||
++        freshDbCheck.integrity != CheckOutcome::Passed ||
++        freshDbCheck.foreignKeys != CheckOutcome::Passed ||
++        freshDbCheck.checkedAt < windowStart || freshDbCheck.checkedAt > now) {
++        return Error{ErrorCode::Conflict, "Fresh read-only SQLite integrity/FK check failed or mismatched."};
++    }
++
++    RepairPlan startPlan{
++        newStartPlanId,
++        incident.id,
++        newPlanRevision,
++        ActionId::StartStoppedOwnedTarget,
++        stoppedGeneration,
++        {},
++        now,
++        expiresAt,
++        "Confirmed stop with all writers halted and fresh read-only SQLite checks passed. Separate start approval required."
++    };
++
++    Status policyStatus = policy_.validate(startPlan, incident, now);
++    if (const auto* policyErr = std::get_if<Error>(&policyStatus)) {
++        return *policyErr;
++    }
++    return startPlan;
++}
++
++} // namespace rivive::rs25
+diff --git a/RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.h b/RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.h
+new file mode 100644
+index 0000000..48d003f
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/OwnedDiagnosisBridge.h
+@@ -0,0 +1,35 @@
++∩╗┐#pragma once
++#include "DiagnosisProposal.h"
++
++namespace rivive::rs25 {
++
++class OwnedDiagnosisBridge {
++public:
++    OwnedDiagnosisBridge(p3_draft::OwnedDemoProcess& processOwner,
++                         const p3_draft::ConnectionObserver& connectionObserver,
++                         const p3_draft::PlanPolicy& policy);
++
++    OwnedDiagnosisBridge(const OwnedDiagnosisBridge&) = delete;
++    OwnedDiagnosisBridge& operator=(const OwnedDiagnosisBridge&) = delete;
++
++    p3_draft::Result<p3_draft::DiagnosisResult> diagnoseAndPropose(
++        const p3_draft::Incident& incident, std::uint16_t loopbackPort,
++        const std::string& configuredDatabaseKey, p3_draft::UtcTime windowStart,
++        p3_draft::UtcTime now, bool observationLimitExceeded,
++        std::size_t repeatedErrorThreshold, const p3_draft::PlanId& newPlanId,
++        p3_draft::Version newPlanRevision, p3_draft::UtcTime expiresAt);
++
++    p3_draft::Result<p3_draft::RepairPlan> proposePostStopStart(
++        const p3_draft::Incident& incident, const p3_draft::ProcessIdentity& stoppedGeneration,
++        const std::string& configuredDatabaseKey, const p3_draft::DatabaseCheck& freshDbCheck,
++        bool allPossibleWritersStopped, p3_draft::UtcTime windowStart, p3_draft::UtcTime now,
++        const p3_draft::PlanId& newStartPlanId, p3_draft::Version newPlanRevision,
++        p3_draft::UtcTime expiresAt);
++
++private:
++    p3_draft::OwnedDemoProcess& processOwner_;
++    const p3_draft::ConnectionObserver& connectionObserver_;
++    const p3_draft::PlanPolicy& policy_;
++};
++
++} // namespace rivive::rs25
+diff --git a/RiviveShieldWorkspace/Diagnosis/WindowsConnectionObserver.cpp b/RiviveShieldWorkspace/Diagnosis/WindowsConnectionObserver.cpp
+new file mode 100644
+index 0000000..3b1b8aa
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/WindowsConnectionObserver.cpp
+@@ -0,0 +1,102 @@
++∩╗┐#include "../../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts/p3_draft.hpp"
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <iphlpapi.h>
++
++#include <chrono>
++#include <vector>
++
++namespace rivive::p3_draft {
++namespace {
++
++UtcTime utcNow() {
++    return std::chrono::time_point_cast<std::chrono::milliseconds>(
++        std::chrono::system_clock::now());
++}
++
++} // namespace
++
++Result<ConnectionSnapshot> WindowsConnectionObserver::snapshot(
++    const FlowKey& flow, const ProcessIdentity& expected) const {
++
++    if (expected.controllerSessionId.empty() || expected.generation == 0 ||
++        expected.processId == 0 || expected.creationToken.empty()) {
++        return Error{ErrorCode::InvalidArgument, "Expected process identity is incomplete."};
++    }
++    if (flow.clientAddress != "127.0.0.1" || flow.serverAddress != "127.0.0.1" ||
++        flow.clientPort == 0 || flow.serverPort == 0) {
++        return Error{ErrorCode::InvalidArgument, "Flow must be valid IPv4 loopback endpoints."};
++    }
++
++    const UtcTime queryStarted = utcNow();
++
++    ULONG bufferSize = 0;
++    DWORD status = GetExtendedTcpTable(
++        nullptr, &bufferSize, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
++    if (status != ERROR_INSUFFICIENT_BUFFER || bufferSize == 0) {
++        return Error{ErrorCode::InternalError, "GetExtendedTcpTable initial size query failed."};
++    }
++
++    std::vector<BYTE> buffer;
++    constexpr int kMaxAttempts = 4;
++    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
++        buffer.resize(bufferSize);
++        status = GetExtendedTcpTable(
++            buffer.data(), &bufferSize, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
++        if (status == NO_ERROR) {
++            break;
++        }
++        if (status != ERROR_INSUFFICIENT_BUFFER) {
++            return Error{ErrorCode::InternalError, "GetExtendedTcpTable failed."};
++        }
++    }
++    const UtcTime queryFinished = utcNow();
++    if (status != NO_ERROR) {
++        return Error{ErrorCode::LimitExceeded, "GetExtendedTcpTable size changed repeatedly."};
++    }
++
++    const auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buffer.data());
++    const DWORD loopbackNet = htonl(INADDR_LOOPBACK);
++    const USHORT expectedServerPortNet = htons(flow.serverPort);
++    const USHORT expectedClientPortNet = htons(flow.clientPort);
++
++    std::size_t exactMatches = 0;
++    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
++        const MIB_TCPROW_OWNER_PID& row = table->table[i];
++        if (row.dwState == MIB_TCP_STATE_ESTAB &&
++            row.dwLocalAddr == loopbackNet &&
++            row.dwRemoteAddr == loopbackNet &&
++            static_cast<USHORT>(row.dwLocalPort) == expectedServerPortNet &&
++            static_cast<USHORT>(row.dwRemotePort) == expectedClientPortNet) {
++
++            if (static_cast<std::uint64_t>(row.dwOwningPid) != expected.processId) {
++                return Error{ErrorCode::NotOwner, "Loopback flow is owned by a different PID."};
++            }
++            ++exactMatches;
++        }
++    }
++
++    if (exactMatches == 0) {
++        return Error{ErrorCode::NotFound, "No matching established loopback TCP row found."};
++    }
++    if (exactMatches > 1) {
++        return Error{ErrorCode::OutcomeUncertain, "Ambiguous multiple TCP rows matched flow."};
++    }
++
++    return ConnectionSnapshot{
++        flow,
++        queryStarted,
++        queryFinished,
++        expected,
++        Attribution::SnapshotCandidate
++    };
++}
++
++} // namespace rivive::p3_draft
+diff --git a/RiviveShieldWorkspace/Diagnosis/WindowsOwnedDemoProcess.cpp b/RiviveShieldWorkspace/Diagnosis/WindowsOwnedDemoProcess.cpp
+new file mode 100644
+index 0000000..24631fa
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/WindowsOwnedDemoProcess.cpp
+@@ -0,0 +1,340 @@
++∩╗┐#include "../../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts/p3_draft.hpp"
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++
++#include <chrono>
++#include <filesystem>
++#include <iomanip>
++#include <limits>
++#include <sstream>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace rivive::p3_draft {
++namespace {
++
++UtcTime utcNow() {
++    return std::chrono::time_point_cast<std::chrono::milliseconds>(
++        std::chrono::system_clock::now());
++}
++
++std::wstring utf8ToWide(const std::string& input) {
++    if (input.empty()) return {};
++    const int needed = MultiByteToWideChar(
++        CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), nullptr, 0);
++    if (needed <= 0) return {};
++    std::wstring out(static_cast<std::size_t>(needed), L'\0');
++    MultiByteToWideChar(
++        CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), out.data(), needed);
++    return out;
++}
++
++std::wstring quoteWindowsArg(const std::wstring& arg) {
++    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
++        return arg;
++    }
++    std::wstring quoted;
++    quoted.push_back(L'"');
++    for (auto it = arg.begin();; ++it) {
++        std::size_t backslashes = 0;
++        while (it != arg.end() && *it == L'\\') {
++            ++it;
++            ++backslashes;
++        }
++        if (it == arg.end()) {
++            quoted.append(backslashes * 2, L'\\');
++            break;
++        } else if (*it == L'"') {
++            quoted.append(backslashes * 2 + 1, L'\\');
++            quoted.push_back(L'"');
++        } else {
++            quoted.append(backslashes, L'\\');
++            quoted.push_back(*it);
++        }
++    }
++    quoted.push_back(L'"');
++    return quoted;
++}
++
++std::string creationTokenFromHandle(HANDLE hProcess) {
++    FILETIME creation{}, exitTime{}, kernel{}, user{};
++    if (!GetProcessTimes(hProcess, &creation, &exitTime, &kernel, &user)) {
++        return {};
++    }
++    ULARGE_INTEGER uli{};
++    uli.LowPart = creation.dwLowDateTime;
++    uli.HighPart = creation.dwHighDateTime;
++    std::ostringstream oss;
++    oss << "win-ct-" << std::hex << std::setfill('0') << std::setw(16) << uli.QuadPart;
++    return oss.str();
++}
++
++bool validDeadline(Deadline deadline) {
++    return deadline != Deadline{} && deadline > SteadyTime::clock::now();
++}
++
++bool sameIdentity(const ProcessIdentity& a, const ProcessIdentity& b) {
++    return a.controllerSessionId == b.controllerSessionId &&
++           a.generation == b.generation &&
++           a.processId == b.processId &&
++           a.creationToken == b.creationToken;
++}
++
++} // namespace
++
++WindowsOwnedDemoProcess::WindowsOwnedDemoProcess(TargetConfiguration configuration, SessionId session)
++    : configuration_(std::move(configuration)),
++      session_(std::move(session)),
++      generation_(0),
++      identity_(std::nullopt),
++      ownershipUncertain_(false),
++      stopRequested_(false),
++      processHandle_(nullptr),
++      threadHandle_(nullptr) {}
++
++WindowsOwnedDemoProcess::~WindowsOwnedDemoProcess() {
++    // ╪º┘ä┘é╪º╪╣╪»╪⌐ ╪º┘ä╪╡╪º╪▒┘à╪⌐: Destructor ┘è╪║┘ä┘é ╪º┘ä┘à┘é╪º╪¿╪╢ ┘ü┘é╪╖ ┘ê┘ä╪º ┘è┘å┘ç┘è ╪º┘ä╪╣┘à┘ä┘è╪⌐ ╪¿╪╡┘à╪¬ ╪ú╪¿╪»╪º┘ï
++    if (threadHandle_ != nullptr && threadHandle_ != INVALID_HANDLE_VALUE) {
++        CloseHandle(static_cast<HANDLE>(threadHandle_));
++        threadHandle_ = nullptr;
++    }
++    if (processHandle_ != nullptr && processHandle_ != INVALID_HANDLE_VALUE) {
++        CloseHandle(static_cast<HANDLE>(processHandle_));
++        processHandle_ = nullptr;
++    }
++}
++
++Result<ProcessIdentity> WindowsOwnedDemoProcess::start(Deadline deadline) {
++    if (!validDeadline(deadline)) {
++        return Error{ErrorCode::InvalidArgument, "Start deadline is invalid or already expired."};
++    }
++    if (ownershipUncertain_) {
++        return Error{ErrorCode::Conflict, "Cannot start: prior process ownership is uncertain."};
++    }
++    if (processHandle_ != nullptr) {
++        const DWORD waitState = WaitForSingleObject(static_cast<HANDLE>(processHandle_), 0);
++        if (waitState == WAIT_TIMEOUT) {
++            return Error{ErrorCode::Conflict, "Owned target is already running."};
++        }
++        if (waitState != WAIT_OBJECT_0) {
++            ownershipUncertain_ = true;
++            return Error{ErrorCode::OutcomeUncertain, "Unable to verify prior process exit state."};
++        }
++        CloseHandle(static_cast<HANDLE>(processHandle_));
++        processHandle_ = nullptr;
++    }
++    if (session_.empty() || configuration_.executablePath.empty() || configuration_.workingDirectory.empty()) {
++        return Error{ErrorCode::InvalidArgument, "Session, executablePath, and workingDirectory are required."};
++    }
++    if (generation_ == (std::numeric_limits<Version>::max)()) {
++        return Error{ErrorCode::LimitExceeded, "Generation counter overflow."};
++    }
++
++    const std::wstring wideExe = utf8ToWide(configuration_.executablePath);
++    const std::wstring wideDir = utf8ToWide(configuration_.workingDirectory);
++    if (wideExe.empty() || wideDir.empty()) {
++        return Error{ErrorCode::InvalidArgument, "Executable or working directory contains invalid UTF-8."};
++    }
++
++    const std::filesystem::path exePath(wideExe);
++    const std::filesystem::path dirPath(wideDir);
++    if (!exePath.is_absolute() || !dirPath.is_absolute()) {
++        return Error{ErrorCode::InvalidArgument, "Executable path and working directory must be absolute."};
++    }
++
++    std::error_code ec;
++    if (!std::filesystem::exists(exePath, ec) || !std::filesystem::is_regular_file(exePath, ec)) {
++        return Error{ErrorCode::NotFound, "Configured BookingBackend executable does not exist."};
++    }
++    if (!std::filesystem::exists(dirPath, ec) || !std::filesystem::is_directory(dirPath, ec)) {
++        return Error{ErrorCode::NotFound, "Configured working directory does not exist."};
++    }
++
++    std::wstring commandLine = quoteWindowsArg(exePath.wstring());
++    for (const auto& arg : configuration_.fixedArguments) {
++        if (arg.find('\0') != std::string::npos) {
++            return Error{ErrorCode::InvalidArgument, "Argument contains embedded NUL."};
++        }
++        const std::wstring wideArg = utf8ToWide(arg);
++        if (!arg.empty() && wideArg.empty()) {
++            return Error{ErrorCode::InvalidArgument, "Argument contains invalid UTF-8."};
++        }
++        commandLine.push_back(L' ');
++        commandLine += quoteWindowsArg(wideArg);
++    }
++    std::vector<wchar_t> mutableCmdLine(commandLine.begin(), commandLine.end());
++    mutableCmdLine.push_back(L'\0');
++
++    STARTUPINFOW si{};
++    si.cb = sizeof(si);
++    PROCESS_INFORMATION pi{};
++
++    const BOOL created = CreateProcessW(
++        exePath.c_str(),
++        mutableCmdLine.data(),
++        nullptr,
++        nullptr,
++        FALSE,
++        CREATE_NO_WINDOW,
++        nullptr,
++        dirPath.c_str(),
++        &si,
++        &pi);
++
++    if (!created) {
++        return Error{ErrorCode::InternalError, "CreateProcessW failed to launch configured target."};
++    }
++
++    if (pi.hThread != nullptr) {
++        CloseHandle(pi.hThread);
++    }
++
++    const DWORD pid = GetProcessId(pi.hProcess);
++    const std::string token = creationTokenFromHandle(pi.hProcess);
++    if (pid == 0 || token.empty()) {
++        processHandle_ = pi.hProcess;
++        ownershipUncertain_ = true;
++        identity_.reset();
++        return Error{ErrorCode::OutcomeUncertain, "Process created but identity verification failed."};
++    }
++
++    ++generation_;
++    processHandle_ = pi.hProcess;
++    stopRequested_ = false;
++    identity_ = ProcessIdentity{
++        session_,
++        generation_,
++        static_cast<std::uint64_t>(pid),
++        token
++    };
++    return *identity_;
++}
++
++Result<ProcessObservation> WindowsOwnedDemoProcess::observe() {
++    const UtcTime now = utcNow();
++    if (!identity_ || processHandle_ == nullptr) {
++        return ProcessObservation{
++            ProcessIdentity{session_, generation_, 0, ""},
++            ownershipUncertain_ ? ProcessState::Unknown : ProcessState::NotStarted,
++            now,
++            std::nullopt,
++            stopRequested_
++        };
++    }
++    if (ownershipUncertain_) {
++        return ProcessObservation{*identity_, ProcessState::Unknown, now, std::nullopt, stopRequested_};
++    }
++
++    HANDLE hProc = static_cast<HANDLE>(processHandle_);
++    const DWORD pid = GetProcessId(hProc);
++    const std::string token = creationTokenFromHandle(hProc);
++    if (pid != identity_->processId || token != identity_->creationToken) {
++        ownershipUncertain_ = true;
++        return ProcessObservation{*identity_, ProcessState::Unknown, now, std::nullopt, stopRequested_};
++    }
++
++    const DWORD waitResult = WaitForSingleObject(hProc, 0);
++    if (waitResult == WAIT_TIMEOUT) {
++        return ProcessObservation{*identity_, ProcessState::Running, now, std::nullopt, stopRequested_};
++    }
++    if (waitResult == WAIT_OBJECT_0) {
++        DWORD rawCode = 0;
++        std::optional<std::uint32_t> code;
++        if (GetExitCodeProcess(hProc, &rawCode)) {
++            code = static_cast<std::uint32_t>(rawCode);
++        }
++        return ProcessObservation{*identity_, ProcessState::Exited, now, code, stopRequested_};
++    }
++
++    ownershipUncertain_ = true;
++    return ProcessObservation{*identity_, ProcessState::Unknown, now, std::nullopt, stopRequested_};
++}
++
++Status WindowsOwnedDemoProcess::requestGracefulStop(const ProcessIdentity& expected, Deadline deadline) {
++    if (!validDeadline(deadline)) {
++        return Error{ErrorCode::InvalidArgument, "Graceful stop deadline is invalid or expired."};
++    }
++    if (ownershipUncertain_ || !identity_ || processHandle_ == nullptr) {
++        return Error{ErrorCode::NotOwner, "No verified owned process handle is available."};
++    }
++    if (!sameIdentity(*identity_, expected)) {
++        return Error{ErrorCode::Stale, "Process identity or generation mismatch."};
++    }
++
++    HANDLE hProc = static_cast<HANDLE>(processHandle_);
++    const DWORD pid = GetProcessId(hProc);
++    const std::string token = creationTokenFromHandle(hProc);
++    if (pid != identity_->processId || token != identity_->creationToken) {
++        ownershipUncertain_ = true;
++        return Error{ErrorCode::OutcomeUncertain, "Handle identity revalidation failed."};
++    }
++
++    stopRequested_ = true;
++    const DWORD waitResult = WaitForSingleObject(hProc, 0);
++    if (waitResult == WAIT_OBJECT_0) {
++        return std::monostate{};
++    }
++    if (waitResult != WAIT_TIMEOUT) {
++        ownershipUncertain_ = true;
++        return Error{ErrorCode::OutcomeUncertain, "Wait on owned handle failed."};
++    }
++    return std::monostate{};
++}
++
++Status WindowsOwnedDemoProcess::forceStop(const ProcessIdentity& expected, Deadline deadline) {
++    if (!validDeadline(deadline)) {
++        return Error{ErrorCode::InvalidArgument, "Force stop deadline is invalid or expired."};
++    }
++    if (ownershipUncertain_ || !identity_ || processHandle_ == nullptr) {
++        return Error{ErrorCode::NotOwner, "No verified owned process handle is available."};
++    }
++    if (!sameIdentity(*identity_, expected)) {
++        return Error{ErrorCode::Stale, "Process identity or generation mismatch."};
++    }
++
++    HANDLE hProc = static_cast<HANDLE>(processHandle_);
++    const DWORD pid = GetProcessId(hProc);
++    const std::string token = creationTokenFromHandle(hProc);
++    if (pid != identity_->processId || token != identity_->creationToken) {
++        ownershipUncertain_ = true;
++        return Error{ErrorCode::OutcomeUncertain, "Handle identity revalidation failed."};
++    }
++
++    stopRequested_ = true;
++    if (WaitForSingleObject(hProc, 0) == WAIT_OBJECT_0) {
++        return std::monostate{};
++    }
++
++    if (!TerminateProcess(hProc, 1)) {
++        if (WaitForSingleObject(hProc, 0) == WAIT_OBJECT_0) {
++            return std::monostate{};
++        }
++        ownershipUncertain_ = true;
++        return Error{ErrorCode::OutcomeUncertain, "TerminateProcess on owned handle failed."};
++    }
++
++    const auto now = SteadyTime::clock::now();
++    const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
++    const DWORD waitMs = remainingMs > 0
++        ? static_cast<DWORD>((std::min<long long>)(remainingMs, 5000LL))
++        : 0;
++
++    const DWORD waitResult = WaitForSingleObject(hProc, waitMs);
++    if (waitResult == WAIT_OBJECT_0) {
++        return std::monostate{};
++    }
++    if (waitResult == WAIT_TIMEOUT) {
++        return Error{ErrorCode::Expired, "Timed out waiting for owned process termination."};
++    }
++    ownershipUncertain_ = true;
++    return Error{ErrorCode::OutcomeUncertain, "Wait after TerminateProcess returned an error."};
++}
++
++} // namespace rivive::p3_draft
+diff --git a/RiviveShieldWorkspace/Diagnosis/WindowsOwnedProofTests.cpp b/RiviveShieldWorkspace/Diagnosis/WindowsOwnedProofTests.cpp
+new file mode 100644
+index 0000000..15441ce
+--- /dev/null
++++ b/RiviveShieldWorkspace/Diagnosis/WindowsOwnedProofTests.cpp
+@@ -0,0 +1,204 @@
++∩╗┐#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <windows.h>
++
++#include "OwnedDiagnosisBridge.h"
++
++#include <chrono>
++#include <filesystem>
++#include <iostream>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace rivive::p3_draft {
++
++PlanPolicy::PlanPolicy(TargetConfiguration configuration)
++    : configuration_(std::move(configuration)) {}
++
++Status PlanPolicy::validate(const RepairPlan& plan, const Incident& incident, UtcTime now) const {
++    if (plan.id.empty() || plan.incidentId != incident.id || plan.revision == 0 || plan.expiresAt <= now) {
++        return Error{ErrorCode::InvalidArgument, "Plan metadata or expiry is invalid."};
++    }
++    if (plan.expectedProcess.controllerSessionId.empty() ||
++        plan.expectedProcess.generation == 0 ||
++        plan.expectedProcess.processId == 0 ||
++        plan.expectedProcess.creationToken.empty()) {
++        return Error{ErrorCode::NotOwner, "Plan lacks verified owned process identity."};
++    }
++    if (configuration_.executablePath.empty() || configuration_.loopbackPort == 0) {
++        return Error{ErrorCode::InvalidArgument, "Target configuration is invalid."};
++    }
++    if (plan.action == ActionId::StartStoppedOwnedTarget) {
++        if (incident.status != IncidentStatus::Diagnosing && incident.status != IncidentStatus::NeedsReview) {
++            return Error{ErrorCode::Conflict, "Start plan invalid in current incident status."};
++        }
++    } else if (plan.action == ActionId::ForceStopOwnedTarget) {
++        if (incident.status != IncidentStatus::Diagnosing) {
++            return Error{ErrorCode::Conflict, "Force-stop plan invalid outside Diagnosing status."};
++        }
++    } else {
++        return Error{ErrorCode::Unsupported, "Action is not on the allowlist."};
++    }
++    return std::monostate{};
++}
++
++Status PlanPolicy::revalidate(
++    const RepairPlan& plan, const Approval& approval, const Incident& incident,
++    const ProcessObservation& current, UtcTime now) const {
++    auto base = validate(plan, incident, now);
++    if (std::holds_alternative<Error>(base)) return base;
++    if (approval.decision != ApprovalDecision::Approve ||
++        approval.planId != plan.id || approval.planRevision != plan.revision ||
++        approval.incidentRevision != incident.revision) {
++        return Error{ErrorCode::ApprovalRequired, "Approval mismatch or expired."};
++    }
++    if (current.state == ProcessState::Unknown ||
++        current.identity.controllerSessionId != plan.expectedProcess.controllerSessionId ||
++        current.identity.generation != plan.expectedProcess.generation ||
++        current.identity.processId != plan.expectedProcess.processId ||
++        current.identity.creationToken != plan.expectedProcess.creationToken) {
++        return Error{ErrorCode::Stale, "Current owned process generation mismatch."};
++    }
++    return std::monostate{};
++}
++
++} // namespace rivive::p3_draft
++
++namespace {
++using namespace rivive::p3_draft;
++using namespace rivive::rs25;
++
++std::string resolveCmdExePath() {
++    wchar_t sysDir[MAX_PATH]{};
++    const UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
++    if (len == 0 || len >= MAX_PATH) return {};
++    std::filesystem::path p(sysDir);
++    p /= L"cmd.exe";
++    return p.u8string();
++}
++
++std::string resolveTempDir() {
++    std::error_code ec;
++    auto p = std::filesystem::temp_directory_path(ec);
++    if (ec) return {};
++    return p.u8string();
++}
++
++UtcTime utcNowMs() {
++    return std::chrono::time_point_cast<std::chrono::milliseconds>(
++        std::chrono::system_clock::now());
++}
++} // namespace
++
++int main() {
++    unsigned passed = 0, failed = 0;
++    const auto check = [&](const char* name, bool ok) {
++        if (ok) ++passed;
++        else { ++failed; std::cerr << "[FAIL] " << name << "\n"; }
++    };
++
++    const std::string cmdPath = resolveCmdExePath();
++    const std::string tempDir = resolveTempDir();
++    check("system paths", !cmdPath.empty() && !tempDir.empty());
++
++    // 1. ╪▒┘ü╪╢ ╪º┘ä┘à╪│╪º╪▒╪º╪¬ ╪║┘è╪▒ ╪º┘ä╪ó┘à┘å╪⌐ ┘ê╪º┘ä┘à┘ç┘ä ╪º┘ä┘à┘å╪¬┘ç┘è╪⌐
++    TargetConfiguration relCfg{"demo", "relative\\BookingBackend.exe", {}, tempDir, "db", 8080};
++    WindowsOwnedDemoProcess relProc(relCfg, "sess-1");
++    check("reject relative path", std::holds_alternative<Error>(relProc.start(SteadyTime::clock::now() + std::chrono::seconds(2))));
++
++    TargetConfiguration missingCfg{"demo", tempDir + "\\missing_target_xyz.exe", {}, tempDir, "db", 8080};
++    WindowsOwnedDemoProcess missingProc(missingCfg, "sess-1");
++    check("reject missing exe", std::holds_alternative<Error>(missingProc.start(SteadyTime::clock::now() + std::chrono::seconds(2))));
++
++    // 2. ╪¬╪┤╪║┘è┘ä ╪╣┘à┘ä┘è╪⌐ ┘à┘à┘ä┘ê┘â╪⌐ ┘ê╪▒╪╡╪»┘ç╪º ┘ê╪▒┘ü╪╢ ╪º┘å╪¬╪¡╪º┘ä ╪º┘ä╪¼┘è┘ä/PID
++    TargetConfiguration runCfg{"demo", cmdPath, {"/c", "ping -n 2 127.0.0.1 >nul & exit /b 7"}, tempDir, "bookings", 18080};
++    WindowsOwnedDemoProcess owner(runCfg, "sess-win-a");
++    auto started = owner.start(SteadyTime::clock::now() + std::chrono::seconds(5));
++    const auto* id = std::get_if<ProcessIdentity>(&started);
++    check("owned launch", id != nullptr && id->generation == 1 && id->processId != 0 && !id->creationToken.empty());
++
++    if (id != nullptr) {
++        check("reject dup start", std::holds_alternative<Error>(owner.start(SteadyTime::clock::now() + std::chrono::seconds(1))));
++        ProcessIdentity fakeToken = *id;
++        fakeToken.creationToken = "win-ct-0000000000000001";
++        check("reject reused PID token", std::holds_alternative<Error>(owner.forceStop(fakeToken, SteadyTime::clock::now() + std::chrono::seconds(1))));
++
++        bool sawExited = false;
++        std::optional<std::uint32_t> code;
++        for (int i = 0; i < 40; ++i) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(100));
++            auto obs = owner.observe();
++            if (const auto* po = std::get_if<ProcessObservation>(&obs); po && po->state == ProcessState::Exited) {
++                sawExited = true;
++                code = po->exitCode;
++                break;
++            }
++        }
++        check("clean exit observed", sawExited && code.has_value() && *code == 7);
++    }
++
++    // 3. ╪º╪«╪¬╪¿╪º╪▒ ╪Ñ┘è┘é╪º┘ü ╪º┘ä┘à╪¬╪¡┘â┘à (ForceStop) ┘ê╪╣╪▓┘ä┘ç ╪╣┘å R1
++    TargetConfiguration stopCfg{"demo", cmdPath, {"/c", "ping -n 10 127.0.0.1 >nul"}, tempDir, "bookings", 18081};
++    WindowsOwnedDemoProcess stopOwner(stopCfg, "sess-win-b");
++    auto st2 = stopOwner.start(SteadyTime::clock::now() + std::chrono::seconds(5));
++    if (const auto* id2 = std::get_if<ProcessIdentity>(&st2)) {
++        check("forceStop owned", std::holds_alternative<std::monostate>(stopOwner.forceStop(*id2, SteadyTime::clock::now() + std::chrono::seconds(5))));
++        auto obs2 = stopOwner.observe();
++        const auto* po2 = std::get_if<ProcessObservation>(&obs2);
++        check("controllerRequestedStop set", po2 && po2->state == ProcessState::Exited && po2->controllerRequestedStop);
++
++        PlanPolicy policy(stopCfg);
++        WindowsConnectionObserver tcpObs;
++        OwnedDiagnosisBridge bridge(stopOwner, tcpObs, policy);
++        const UtcTime now = utcNowMs();
++        Incident inc{"inc-1", 1, IncidentStatus::Diagnosing, IncidentKind::ProcessExited, now,
++            {Evidence{"ev-1", now, EvidenceKind::Process, *po2}}, {}, {}, {}};
++        auto diag = bridge.diagnoseAndPropose(inc, 18081, "bookings", now - std::chrono::seconds(5), now, false, 2, "p1", 1, now + std::chrono::minutes(5));
++        check("no R1 after requested stop", std::holds_alternative<DiagnosisResult>(diag) && !std::get<DiagnosisResult>(diag).proposedPlan.has_value());
++    }
++
++    // 4. ╪º╪«╪¬╪¿╪º╪▒ GetExtendedTcpTable ╪╣┘ä┘ë 127.0.0.1
++    WSADATA wsa{};
++    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
++        SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++        sockaddr_in addr{};
++        addr.sin_family = AF_INET;
++        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
++        addr.sin_port = 0;
++        bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
++        listen(srv, 1);
++        int len = sizeof(addr);
++        getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &len);
++        const std::uint16_t sPort = ntohs(addr.sin_port);
++
++        SOCKET cli = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++        connect(cli, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
++        SOCKET acc = accept(srv, nullptr, nullptr);
++        sockaddr_in cAddr{};
++        int cLen = sizeof(cAddr);
++        getsockname(cli, reinterpret_cast<sockaddr*>(&cAddr), &cLen);
++        const std::uint16_t cPort = ntohs(cAddr.sin_port);
++
++        WindowsConnectionObserver observer;
++        const ProcessIdentity selfId{"sess-tcp", 1, static_cast<std::uint64_t>(GetCurrentProcessId()), "win-ct-self"};
++        const FlowKey flow{"127.0.0.1", cPort, "127.0.0.1", sPort};
++        auto snap = observer.snapshot(flow, selfId);
++        check("TCP loopback corroborated", std::holds_alternative<ConnectionSnapshot>(snap));
++
++        const ProcessIdentity otherId{"sess-tcp", 1, static_cast<std::uint64_t>(GetCurrentProcessId() + 9999), "win-ct-other"};
++        check("reject foreign PID TCP", std::holds_alternative<Error>(observer.snapshot(flow, otherId)));
++
++        closesocket(acc); closesocket(cli); closesocket(srv);
++        WSACleanup();
++    }
++
++    std::cout << "Windows RS-25 Proof Suite: " << passed << " passed, " << failed << " failed\n";
++    return failed == 0 ? 0 : 1;
++}
+-- 
+2.56.1.windows.1
+
