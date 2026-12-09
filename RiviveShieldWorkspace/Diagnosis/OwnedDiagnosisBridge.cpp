@@ -71,15 +71,7 @@ Result<DiagnosisResult> OwnedDiagnosisBridge::diagnoseAndPropose(
             snap.queryFinishedAt <= now &&
             snap.queryStartedAt <= snap.queryFinishedAt) {
 
-            if (liveObs.state == ProcessState::Running) {
-                auto currentSnap = connectionObserver_.snapshot(http->flow, verifiedOwned);
-                if (const auto* snapErr = std::get_if<Error>(&currentSnap)) {
-                    if (snapErr->code == ErrorCode::NotOwner || snapErr->code == ErrorCode::OutcomeUncertain) {
-                        continue;
-                    }
-                }
-            }
-            verifiedHttpIds.push_back(ev.id);
+            if (liveObs.state != ProcessState::Running) { continue; } auto currentSnap = connectionObserver_.snapshot(http->flow, verifiedOwned); const auto* freshSnap = std::get_if<ConnectionSnapshot>(&currentSnap); if (!freshSnap || freshSnap->attribution != Attribution::SnapshotCandidate || !freshSnap->expectedTarget || !sameIdentity(*freshSnap->expectedTarget, verifiedOwned) || !sameFlow(freshSnap->flow, http->flow) || freshSnap->queryStartedAt > freshSnap->queryFinishedAt) { continue; } verifiedHttpIds.push_back(ev.id);
         }
     }
 

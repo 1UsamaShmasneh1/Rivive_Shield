@@ -1,0 +1,11 @@
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/CMakeFiles/RUN_TESTS.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/CMakeFiles/ALL_BUILD.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/CMakeFiles/ZERO_CHECK.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/rs25_rules.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/rs25_win_ownership.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/rs25_catalogue_checks.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/rs25_proposal_checks.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/rs25_win_proof_checks.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/rs25_workspace_integration_checks.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/RUN_TESTS.dir
+C:/Users/ASUS SYSTEM/Rivive_Shield/build-ws/Diagnosis/CMakeFiles/ALL_BUILD.dir

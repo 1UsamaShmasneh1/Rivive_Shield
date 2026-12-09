@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="C:\Users\ASUS SYSTEM\Rivive_Shield\RiviveShieldWorkspace\Diagnosis\WindowsOwnedProofTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="C:\Users\ASUS SYSTEM\Rivive_Shield\RiviveShieldWorkspace\Diagnosis\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{46E72021-1EF8-366D-870B-A6C2E3189320}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

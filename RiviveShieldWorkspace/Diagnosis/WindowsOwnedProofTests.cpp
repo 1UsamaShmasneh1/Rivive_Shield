@@ -17,60 +17,6 @@
 #include <thread>
 #include <vector>
 
-namespace rivive::p3_draft {
-
-PlanPolicy::PlanPolicy(TargetConfiguration configuration)
-    : configuration_(std::move(configuration)) {}
-
-Status PlanPolicy::validate(const RepairPlan& plan, const Incident& incident, UtcTime now) const {
-    if (plan.id.empty() || plan.incidentId != incident.id || plan.revision == 0 || plan.expiresAt <= now) {
-        return Error{ErrorCode::InvalidArgument, "Plan metadata or expiry is invalid."};
-    }
-    if (plan.expectedProcess.controllerSessionId.empty() ||
-        plan.expectedProcess.generation == 0 ||
-        plan.expectedProcess.processId == 0 ||
-        plan.expectedProcess.creationToken.empty()) {
-        return Error{ErrorCode::NotOwner, "Plan lacks verified owned process identity."};
-    }
-    if (configuration_.executablePath.empty() || configuration_.loopbackPort == 0) {
-        return Error{ErrorCode::InvalidArgument, "Target configuration is invalid."};
-    }
-    if (plan.action == ActionId::StartStoppedOwnedTarget) {
-        if (incident.status != IncidentStatus::Diagnosing && incident.status != IncidentStatus::NeedsReview) {
-            return Error{ErrorCode::Conflict, "Start plan invalid in current incident status."};
-        }
-    } else if (plan.action == ActionId::ForceStopOwnedTarget) {
-        if (incident.status != IncidentStatus::Diagnosing) {
-            return Error{ErrorCode::Conflict, "Force-stop plan invalid outside Diagnosing status."};
-        }
-    } else {
-        return Error{ErrorCode::Unsupported, "Action is not on the allowlist."};
-    }
-    return std::monostate{};
-}
-
-Status PlanPolicy::revalidate(
-    const RepairPlan& plan, const Approval& approval, const Incident& incident,
-    const ProcessObservation& current, UtcTime now) const {
-    auto base = validate(plan, incident, now);
-    if (std::holds_alternative<Error>(base)) return base;
-    if (approval.decision != ApprovalDecision::Approve ||
-        approval.planId != plan.id || approval.planRevision != plan.revision ||
-        approval.incidentRevision != incident.revision) {
-        return Error{ErrorCode::ApprovalRequired, "Approval mismatch or expired."};
-    }
-    if (current.state == ProcessState::Unknown ||
-        current.identity.controllerSessionId != plan.expectedProcess.controllerSessionId ||
-        current.identity.generation != plan.expectedProcess.generation ||
-        current.identity.processId != plan.expectedProcess.processId ||
-        current.identity.creationToken != plan.expectedProcess.creationToken) {
-        return Error{ErrorCode::Stale, "Current owned process generation mismatch."};
-    }
-    return std::monostate{};
-}
-
-} // namespace rivive::p3_draft
-
 namespace {
 using namespace rivive::p3_draft;
 using namespace rivive::rs25;
@@ -95,6 +41,55 @@ UtcTime utcNowMs() {
     return std::chrono::time_point_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now());
 }
+
+class StubConnectionObserver final : public ConnectionObserver {
+public:
+    enum class Mode {
+        Verified,
+        FailInternalError,
+        FailLimitExceeded
+    };
+
+    explicit StubConnectionObserver(Mode mode) : mode_(mode) {}
+
+    Result<ConnectionSnapshot> snapshot(
+        const FlowKey& flow, const ProcessIdentity& expectedOwner) const override {
+        const UtcTime t = utcNowMs();
+        if (mode_ == Mode::FailInternalError) {
+            return Error{ErrorCode::InternalError, "GetExtendedTcpTable transient failure"};
+        }
+        if (mode_ == Mode::FailLimitExceeded) {
+            return Error{ErrorCode::LimitExceeded, "TCP table scan limit exceeded"};
+        }
+        return ConnectionSnapshot{flow, t, t, expectedOwner, Attribution::SnapshotCandidate};
+    }
+
+private:
+    Mode mode_;
+};
+
+Incident makeLoopbackErrorIncident(
+    const ProcessIdentity& ownerId,
+    const FlowKey& flow,
+    UtcTime now) {
+    ConnectionSnapshot staleCandidate{flow, now - std::chrono::seconds(2), now - std::chrono::seconds(1), ownerId, Attribution::SnapshotCandidate};
+    HttpObservation obs1{flow, 1, HttpMethod::Get, HttpOutcome::Completed, 500, std::nullopt, now - std::chrono::seconds(1), false, staleCandidate};
+    HttpObservation obs2{flow, 2, HttpMethod::Post, HttpOutcome::Completed, 503, std::nullopt, now, false, staleCandidate};
+    return Incident{
+        "inc-loopback-1",
+        1,
+        IncidentStatus::Diagnosing,
+        IncidentKind::HttpErrorResponse,
+        now,
+        {
+            Evidence{"ev-http-1", now - std::chrono::seconds(1), EvidenceKind::Http, obs1},
+            Evidence{"ev-http-2", now, EvidenceKind::Http, obs2}
+        },
+        {},
+        {},
+        {}
+    };
+}
 } // namespace
 
 int main() {
@@ -108,7 +103,7 @@ int main() {
     const std::string tempDir = resolveTempDir();
     check("system paths", !cmdPath.empty() && !tempDir.empty());
 
-    // 1. رفض المسارات غير الآمنة والمهل المنتهية
+    // 1. Reject unsafe and non-existent paths
     TargetConfiguration relCfg{"demo", "relative\\BookingBackend.exe", {}, tempDir, "db", 8080};
     WindowsOwnedDemoProcess relProc(relCfg, "sess-1");
     check("reject relative path", std::holds_alternative<Error>(relProc.start(SteadyTime::clock::now() + std::chrono::seconds(2))));
@@ -117,7 +112,7 @@ int main() {
     WindowsOwnedDemoProcess missingProc(missingCfg, "sess-1");
     check("reject missing exe", std::holds_alternative<Error>(missingProc.start(SteadyTime::clock::now() + std::chrono::seconds(2))));
 
-    // 2. تشغيل عملية مملوكة ورصدها ورفض انتحال الجيل/PID
+    // 2. Launch owned process and verify PID/generation/token
     TargetConfiguration runCfg{"demo", cmdPath, {"/c", "ping -n 2 127.0.0.1 >nul & exit /b 7"}, tempDir, "bookings", 18080};
     WindowsOwnedDemoProcess owner(runCfg, "sess-win-a");
     auto started = owner.start(SteadyTime::clock::now() + std::chrono::seconds(5));
@@ -144,7 +139,7 @@ int main() {
         check("clean exit observed", sawExited && code.has_value() && *code == 7);
     }
 
-    // 3. اختبار إيقاف المتحكم (ForceStop) وعزله عن R1
+    // 3. ForceStop isolation from R1
     TargetConfiguration stopCfg{"demo", cmdPath, {"/c", "ping -n 10 127.0.0.1 >nul"}, tempDir, "bookings", 18081};
     WindowsOwnedDemoProcess stopOwner(stopCfg, "sess-win-b");
     auto st2 = stopOwner.start(SteadyTime::clock::now() + std::chrono::seconds(5));
@@ -164,7 +159,7 @@ int main() {
         check("no R1 after requested stop", std::holds_alternative<DiagnosisResult>(diag) && !std::get<DiagnosisResult>(diag).proposedPlan.has_value());
     }
 
-    // 4. اختبار GetExtendedTcpTable على 127.0.0.1
+    // 4. Real 127.0.0.1 GetExtendedTcpTable attribution
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
         SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -197,6 +192,55 @@ int main() {
 
         closesocket(acc); closesocket(cli); closesocket(srv);
         WSACleanup();
+    }
+
+    // 5. Loopback re-verification failures must not fall back to stale snapshot
+    TargetConfiguration liveCfg{"demo", cmdPath, {"/c", "ping -n 15 127.0.0.1 >nul"}, tempDir, "bookings", 18082};
+    WindowsOwnedDemoProcess liveOwner(liveCfg, "sess-win-reverify");
+    auto stLive = liveOwner.start(SteadyTime::clock::now() + std::chrono::seconds(5));
+    const auto* idLive = std::get_if<ProcessIdentity>(&stLive);
+    check("launch for loopback reverify", idLive != nullptr);
+    if (idLive != nullptr) {
+        PlanPolicy realPolicy(liveCfg);
+        const FlowKey loopFlow{"127.0.0.1", 51234, "127.0.0.1", 18082};
+        const UtcTime now = utcNowMs();
+        const Incident incLoop = makeLoopbackErrorIncident(*idLive, loopFlow, now);
+
+        // 5a. InternalError during re-verification -> must NOT propose ForceStopOwnedTarget
+        StubConnectionObserver internalErrObs(StubConnectionObserver::Mode::FailInternalError);
+        OwnedDiagnosisBridge internalErrBridge(liveOwner, internalErrObs, realPolicy);
+        auto resInternal = internalErrBridge.diagnoseAndPropose(
+            incLoop, 18082, "bookings", now - std::chrono::seconds(5), now, false, 2,
+            "plan-internal", 1, now + std::chrono::minutes(5));
+        const auto* diagInternal = std::get_if<DiagnosisResult>(&resInternal);
+        check("no force-stop on InternalError",
+              diagInternal != nullptr && !diagInternal->proposedPlan.has_value() && !diagInternal->proposedPlan.has_value());
+
+        // 5b. LimitExceeded during re-verification -> must NOT propose ForceStopOwnedTarget
+        StubConnectionObserver limitErrObs(StubConnectionObserver::Mode::FailLimitExceeded);
+        OwnedDiagnosisBridge limitErrBridge(liveOwner, limitErrObs, realPolicy);
+        auto resLimit = limitErrBridge.diagnoseAndPropose(
+            incLoop, 18082, "bookings", now - std::chrono::seconds(5), now, false, 2,
+            "plan-limit", 1, now + std::chrono::minutes(5));
+        const auto* diagLimit = std::get_if<DiagnosisResult>(&resLimit);
+        check("no force-stop on LimitExceeded",
+              diagLimit != nullptr && !diagLimit->proposedPlan.has_value() && !diagLimit->proposedPlan.has_value());
+
+        // 5c. Healthy path -> live re-verification succeeds and proposes ForceStopOwnedTarget via real PlanPolicy
+        StubConnectionObserver healthyObs(StubConnectionObserver::Mode::Verified);
+        OwnedDiagnosisBridge healthyBridge(liveOwner, healthyObs, realPolicy);
+        auto resHealthy = healthyBridge.diagnoseAndPropose(
+            incLoop, 18082, "bookings", now - std::chrono::seconds(5), now, false, 2,
+            "plan-healthy", 1, now + std::chrono::minutes(5));
+        const auto* diagHealthy = std::get_if<DiagnosisResult>(&resHealthy);
+        check("force-stop proposed on healthy reverify",
+              diagHealthy != nullptr &&
+              diagHealthy->proposedPlan.has_value() &&
+              *diagHealthy->proposedPlan == ActionId::ForceStopOwnedTarget &&
+              diagHealthy->proposedPlan.has_value() &&
+              diagHealthy->proposedPlan->action == ActionId::ForceStopOwnedTarget);
+
+        (void)liveOwner.forceStop(*idLive, SteadyTime::clock::now() + std::chrono::seconds(5));
     }
 
     std::cout << "Windows RS-25 Proof Suite: " << passed << " passed, " << failed << " failed\n";

@@ -15,9 +15,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+enable_testing()
 
-# TODO: Add tests and install targets if needed.
+option(RIVIVE_BUILD_APP "Build desktop GUI and BookingBackend targets requiring vcpkg dependencies" ON)
+if(RIVIVE_BUILD_APP)
+  add_subdirectory("RiviveShield")
+  add_subdirectory("BookingBackend")
+endif()
 
-add_subdirectory("RiviveShield")
-
-add_subdirectory("BookingBackend")
+add_subdirectory("Diagnosis")
