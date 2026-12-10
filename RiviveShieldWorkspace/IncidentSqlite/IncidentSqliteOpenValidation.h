@@ -35,6 +35,12 @@ private:
 	std::vector<SchemaObject> objects_;
 };
 
+enum class InitializationFailurePoint {
+	None,
+	AfterFirstPersistentSchemaChange,
+	DuringFinalValidation
+};
+
 class Connection final {
 public:
 	Connection() noexcept = default;
@@ -49,7 +55,7 @@ public:
 
 private:
 	friend TestOnlySchemaIdentity CreateTestOnlySchemaIdentity(std::string_view, int);
-	friend void InitializeNewForTesting(const std::filesystem::path&, const TestOnlySchemaIdentity&, std::string_view, bool);
+	friend void InitializeNewForTesting(const std::filesystem::path&, const TestOnlySchemaIdentity&, std::string_view, InitializationFailurePoint);
 	friend Connection OpenExisting(const std::filesystem::path&, const TestOnlySchemaIdentity&);
 	explicit Connection(sqlite3* database) noexcept;
 
@@ -61,7 +67,7 @@ void InitializeNewForTesting(
 	const std::filesystem::path& path,
 	const TestOnlySchemaIdentity& identity,
 	std::string_view schemaSql,
-	bool failAfterFirstPersistentSchemaChange = false);
+	InitializationFailurePoint failurePoint = InitializationFailurePoint::None);
 Connection OpenExisting(const std::filesystem::path& path, const TestOnlySchemaIdentity& identity);
 
 }

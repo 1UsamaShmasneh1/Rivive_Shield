@@ -34,6 +34,8 @@ if(BUILD_TESTING)
 		unexpected_schema_unchanged
 		corrupt_sqlite_unchanged
 		forced_failure_rollback
+		validation_failure_precommit_rollback
+		journal_mode_persists_after_rollback
 	)
 	foreach(test_case IN LISTS RS24_INCIDENT_SQLITE_OPEN_TEST_CASES)
 		add_test(NAME "RS24_incident_sqlite_open_${test_case}"

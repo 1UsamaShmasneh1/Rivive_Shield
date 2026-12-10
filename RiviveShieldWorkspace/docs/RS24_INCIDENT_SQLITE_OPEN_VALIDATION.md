@@ -7,15 +7,20 @@
 `IncidentSqliteOpenValidation` is built as `rs24_incident_sqlite_open_validation` and links the existing `rivive_sqlite` target. It does not vendor, fetch, or build another SQLite library.
 
 - `OpenExisting` uses SQLite `READWRITE` without `CREATE`, requires an existing regular file, configures connection-local `foreign_keys=ON` and `synchronous=FULL`, and validates the expected `user_version`, version-marker row, exact schema-object definitions, WAL mode, `quick_check`, and `foreign_key_check` before returning a connection. Any mismatch fails closed; the validation path performs no application writes.
-- The schema identity is an explicit `TestOnlySchemaIdentity` generated from the review SQL in an in-memory database. Its API and namespace are test-only so this unapproved schema cannot silently become a production identity rule.
-- `InitializeNewForTesting` exclusively creates a new file (`CREATE_NEW` on Windows, `O_EXCL` on POSIX), then executes the review schema statement-by-statement. The schema's persistent DDL and `user_version=1` are enclosed by its `BEGIN IMMEDIATE`/`COMMIT`. Active transactions are rolled back on failure. Existing files are refused rather than initialized, overwritten, recovered, or migrated.
-- SQLite connections and prepared statements are RAII-managed. A test failure point deliberately errors after the first persistent schema change; reopening verifies no schema object or version was committed.
+- The schema identity is an explicit `TestOnlySchemaIdentity` generated from the review SQL in an in-memory database. Its API and namespace are test-only so this unapproved schema cannot silently become a production identity rule. The review SQL itself retains its transaction markers; the test initializer safely delegates those markers to its transaction owner rather than allowing an early script COMMIT.
+- `InitializeNewForTesting` exclusively creates a new file (`CREATE_NEW` on Windows, `O_EXCL` on POSIX). It configures and verifies `foreign_keys=ON`, `synchronous=FULL`, and `journal_mode=WAL` before the initialization transaction. The review script's `BEGIN IMMEDIATE` and `COMMIT` statements are parsed as transaction markers: the initializer opens one transaction, executes persistent DDL and `user_version=1`, runs the complete final schema/version/integrity validation, then performs the sole COMMIT. It rolls back any pre-commit failure through RAII. Existing files are refused rather than initialized, overwritten, recovered, or migrated.
+- `journal_mode` is configured before BEGIN because changing journal mode is not rolled back with schema changes. The independent WAL test confirms WAL remains selected after a failed transaction while all project schema objects and the new `user_version` are rolled back.
+- SQLite connections and prepared statements are RAII-managed. Regression cases force failure after the first persistent schema change and separately during final validation after all schema/version writes but before COMMIT; each reopens its own temporary database and verifies no partial schema or version survives.
 
 ## Isolated CTest coverage
 
-Each CTest invocation creates and removes its own unique temporary directory and synthetic database/file. Tests cover new initialization/open/reopen, absent path non-creation, non-SQLite byte preservation, unsupported version preservation (including refusal by the test initializer), unexpected-schema preservation, corrupt SQLite byte preservation, and rollback after the injected initialization failure.
+Each CTest invocation creates and removes its own unique temporary directory and synthetic database/file. Tests cover new initialization/open/reopen, absent path non-creation, non-SQLite byte preservation, unsupported-version preservation (including refusal by the test initializer), unexpected-schema preservation, corrupt SQLite byte preservation, rollback after the first DDL change, rollback after final validation fails before COMMIT, and WAL persistence independent of rollback.
 
 These tests do not implement or validate `SqliteIncidentRepository`, Incident record persistence/history snapshots, `claimDispatch`, identifier or timestamp derivation, migration, disk-capacity reservation, restart reconciliation, or W26. The expected schema identity and all new-database initialization remain explicitly test-only until schema and file-identity contracts are approved.
+
+## Verified Windows x64 results
+
+On Windows 11 x64 with Visual Studio 2026 MSVC 19.52, the clean build completed successfully. The isolated open-validation selection passed **9/9**; the full CTest suite passed **34/34** (including existing Codec and Booking suites). **0 failures; 0 CTest cases not run** in the full suite. `git diff --check` passed.
 
 ## Windows x64 commands
 
@@ -26,5 +31,6 @@ call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\v
 set "PATH=C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
 "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B out/build/incident-open-validation-clean2 -G Ninja -DCMAKE_MAKE_PROGRAM="C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe" -DCMAKE_TOOLCHAIN_FILE=C:\dev\vcpkg\scripts\buildsystems\vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_INSTALLED_DIR=C:\dev\RS24IncidentSqliteOpenValidation\RiviveShieldWorkspace\out\vcpkg_installed -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DBUILD_TESTING=ON
 "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build out/build/incident-open-validation-clean2 --clean-first --parallel 8
+"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir out/build/incident-open-validation-clean2 -R "^RS24_incident_sqlite_open_" --output-on-failure
 "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir out/build/incident-open-validation-clean2 --output-on-failure
 ```

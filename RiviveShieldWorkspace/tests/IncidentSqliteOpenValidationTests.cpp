@@ -167,6 +167,27 @@ int ReadPragmaInt(sqlite3* database, const char* pragma) {
 	return value;
 }
 
+std::string ReadPragmaText(sqlite3* database, const char* pragma) {
+	TestStatement statement(database, pragma);
+	if (sqlite3_step(statement.get()) != SQLITE_ROW || sqlite3_column_type(statement.get(), 0) != SQLITE_TEXT) {
+		throw std::runtime_error(std::string("invalid pragma result: ") + pragma);
+	}
+	const auto* text = sqlite3_column_text(statement.get(), 0);
+	const std::string value(reinterpret_cast<const char*>(text), static_cast<std::size_t>(sqlite3_column_bytes(statement.get(), 0)));
+	if (sqlite3_step(statement.get()) != SQLITE_DONE) throw std::runtime_error(std::string("multiple pragma results: ") + pragma);
+	return value;
+}
+
+void RequireNoProjectSchemaAndVersionZero(const std::filesystem::path& path) {
+	RawDatabase reopened(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
+	TestStatement schemaCount(reopened.get(), "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
+	Require(sqlite3_step(schemaCount.get()) == SQLITE_ROW && sqlite3_column_int(schemaCount.get(), 0) == 0,
+		"rollback left project schema objects behind");
+	TestStatement version(reopened.get(), "PRAGMA user_version");
+	Require(sqlite3_step(version.get()) == SQLITE_ROW && sqlite3_column_int(version.get(), 0) == 0,
+		"rollback left a new user_version");
+}
+
 incident_sqlite::TestOnlySchemaIdentity TestSchemaIdentity() {
 	return incident_sqlite::CreateTestOnlySchemaIdentity(incident_sqlite::kReviewSchemaSqlForTesting, 1);
 }
@@ -270,20 +291,39 @@ void TestForcedFailureRollsBackSchema() {
 	const auto path = temporary.path() / "forced-failure.sqlite";
 	const auto identity = TestSchemaIdentity();
 	RequireThrows(
-		[&] { incident_sqlite::InitializeNewForTesting(path, identity, incident_sqlite::kReviewSchemaSqlForTesting, true); },
+		[&] { incident_sqlite::InitializeNewForTesting(path, identity, incident_sqlite::kReviewSchemaSqlForTesting,
+			incident_sqlite::InitializationFailurePoint::AfterFirstPersistentSchemaChange); },
 		"injected initialization failure was not surfaced");
 	Require(std::filesystem::is_regular_file(path), "failed fresh initialization lost ownership of its test file");
-	{
-		RawDatabase reopened(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
-		TestStatement schemaCount(reopened.get(),
-			"SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
-		Require(sqlite3_step(schemaCount.get()) == SQLITE_ROW && sqlite3_column_int(schemaCount.get(), 0) == 0,
-			"failed initialization left a partial persistent schema");
-		TestStatement version(reopened.get(), "PRAGMA user_version");
-		Require(sqlite3_step(version.get()) == SQLITE_ROW && sqlite3_column_int(version.get(), 0) == 0,
-			"failed initialization left a new user_version");
-	}
+	RequireNoProjectSchemaAndVersionZero(path);
 	RequireThrows([&] { (void)incident_sqlite::OpenExisting(path, identity); }, "partially initialized database was accepted");
+}
+
+void TestValidationFailureRollsBackBeforeCommit() {
+	TemporaryDirectory temporary;
+	const auto path = temporary.path() / "validation-failure.sqlite";
+	const auto identity = TestSchemaIdentity();
+	RequireThrows(
+		[&] { incident_sqlite::InitializeNewForTesting(path, identity, incident_sqlite::kReviewSchemaSqlForTesting,
+			incident_sqlite::InitializationFailurePoint::DuringFinalValidation); },
+		"injected final validation failure was not surfaced");
+	Require(std::filesystem::is_regular_file(path), "failed fresh initialization lost ownership of its test file");
+	RequireNoProjectSchemaAndVersionZero(path);
+	RequireThrows([&] { (void)incident_sqlite::OpenExisting(path, identity); }, "rolled-back validation failure database was accepted");
+}
+
+void TestJournalModeSurvivesTransactionRollback() {
+	TemporaryDirectory temporary;
+	const auto path = temporary.path() / "journal-mode-rollback.sqlite";
+	const auto identity = TestSchemaIdentity();
+	RequireThrows(
+		[&] { incident_sqlite::InitializeNewForTesting(path, identity, incident_sqlite::kReviewSchemaSqlForTesting,
+			incident_sqlite::InitializationFailurePoint::AfterFirstPersistentSchemaChange); },
+		"injected initialization failure was not surfaced");
+	RequireNoProjectSchemaAndVersionZero(path);
+	RawDatabase reopened(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
+	Require(ReadPragmaText(reopened.get(), "PRAGMA journal_mode") == "wal",
+		"journal_mode=WAL did not persist independently of the rolled-back schema transaction");
 }
 
 }
@@ -302,6 +342,8 @@ int main(int argc, char** argv) {
 		{"unexpected_schema_unchanged", TestUnexpectedSchemaUnchanged},
 		{"corrupt_sqlite_unchanged", TestCorruptSqliteFileUnchanged},
 		{"forced_failure_rollback", TestForcedFailureRollsBackSchema},
+		{"validation_failure_precommit_rollback", TestValidationFailureRollsBackBeforeCommit},
+		{"journal_mode_persists_after_rollback", TestJournalModeSurvivesTransactionRollback},
 	};
 	for (const auto& test : tests) {
 		if (test.first != selected) continue;

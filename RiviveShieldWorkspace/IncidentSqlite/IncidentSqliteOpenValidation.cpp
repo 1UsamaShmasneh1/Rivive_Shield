@@ -83,7 +83,7 @@ std::string ReadSingleText(sqlite3* database, const char* sql, const char* descr
 
 int ReadSingleInteger(sqlite3* database, const char* sql, const char* description);
 
-void ConfigureConnection(sqlite3* database) {
+void ConfigureConnection(sqlite3* database, bool configureWal = false) {
 	Execute(database, "PRAGMA foreign_keys=ON");
 	if (ReadSingleInteger(database, "PRAGMA foreign_keys", "PRAGMA foreign_keys") != 1) {
 		throw std::runtime_error("foreign_keys could not be enabled on this connection");
@@ -91,6 +91,12 @@ void ConfigureConnection(sqlite3* database) {
 	Execute(database, "PRAGMA synchronous=FULL");
 	if (ReadSingleInteger(database, "PRAGMA synchronous", "PRAGMA synchronous") != 2) {
 		throw std::runtime_error("synchronous=FULL could not be set on this connection");
+	}
+	if (configureWal) {
+		Execute(database, "PRAGMA journal_mode=WAL");
+		if (ReadSingleText(database, "PRAGMA journal_mode", "PRAGMA journal_mode") != "wal") {
+			throw std::runtime_error("journal_mode=WAL could not be set before initialization transaction");
+		}
 	}
 }
 
@@ -138,13 +144,28 @@ std::vector<SchemaObject> ReadSchema(sqlite3* database) {
 	return objects;
 }
 
-void ExecuteScript(sqlite3* database, std::string_view script, bool failAfterFirstPersistentSchemaChange) {
+std::string NormalizeControlStatement(const char* sql) {
+	std::string normalized = sql ? sql : "";
+	const auto first = normalized.find_first_not_of(" \t\r\n");
+	if (first == std::string::npos) return {};
+	normalized.erase(0, first);
+	while (!normalized.empty() && (normalized.back() == ';' || normalized.back() == ' ' || normalized.back() == '\t' || normalized.back() == '\r' || normalized.back() == '\n')) {
+		normalized.pop_back();
+	}
+	for (char& character : normalized) {
+		if (character >= 'a' && character <= 'z') character = static_cast<char>(character - 'a' + 'A');
+	}
+	return normalized;
+}
+
+void ExecuteScript(sqlite3* database, std::string_view script, InitializationFailurePoint failurePoint, bool requireWal) {
 	if (script.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
 		throw std::runtime_error("schema script exceeds SQLite parser input length");
 	}
 	const char* cursor = script.data();
 	const char* const end = cursor + script.size();
 	bool transactionSeen = false;
+	bool commitMarkerSeen = false;
 	bool injectedFailure = false;
 
 	while (cursor < end) {
@@ -162,25 +183,40 @@ void ExecuteScript(sqlite3* database, std::string_view script, bool failAfterFir
 		}
 		cursor = tail;
 		if (!rawStatement) continue;
-
-		{
-			Statement statement(database, rawStatement);
-			int stepResult = SQLITE_OK;
-			while ((stepResult = sqlite3_step(statement.get())) == SQLITE_ROW) {}
-			if (stepResult != SQLITE_DONE) ThrowSqlite(database, "execute schema script", stepResult);
+		Statement statement(database, rawStatement);
+		const std::string control = NormalizeControlStatement(sqlite3_sql(statement.get()));
+		if (commitMarkerSeen) throw std::runtime_error("schema script contains a statement after COMMIT");
+		if (control == "BEGIN IMMEDIATE") {
+			if (transactionSeen || sqlite3_get_autocommit(database) == 0) throw std::runtime_error("schema script contains an unexpected nested BEGIN");
+			if (requireWal && ReadSingleText(database, "PRAGMA journal_mode", "PRAGMA journal_mode") != "wal") {
+				throw std::runtime_error("WAL mode was not configured before the initialization transaction");
+			}
+			Execute(database, "BEGIN IMMEDIATE");
+			transactionSeen = true;
+			continue;
 		}
-
-		if (sqlite3_get_autocommit(database) == 0) transactionSeen = true;
-		if (failAfterFirstPersistentSchemaChange && transactionSeen && !injectedFailure && !ReadSchema(database).empty()) {
+		if (control == "COMMIT") {
+			if (!transactionSeen || sqlite3_get_autocommit(database) != 0) throw std::runtime_error("schema script COMMIT marker is outside its transaction");
+			commitMarkerSeen = true;
+			continue;
+		}
+		if (control.rfind("BEGIN", 0) == 0 || control == "END" || control.rfind("SAVEPOINT", 0) == 0 || control.rfind("RELEASE", 0) == 0 || control.rfind("ROLLBACK", 0) == 0) {
+			throw std::runtime_error("schema script contains unsupported transaction control");
+		}
+		if (transactionSeen && sqlite3_get_autocommit(database) != 0) throw std::runtime_error("schema script ended its transaction before validation");
+		int stepResult = SQLITE_OK;
+		while ((stepResult = sqlite3_step(statement.get())) == SQLITE_ROW) {}
+		if (stepResult != SQLITE_DONE) ThrowSqlite(database, "execute schema script", stepResult);
+		if (failurePoint == InitializationFailurePoint::AfterFirstPersistentSchemaChange && transactionSeen && !injectedFailure && !ReadSchema(database).empty()) {
 			injectedFailure = true;
 			Execute(database, "INSERT INTO __rs24_forced_failure_missing_table VALUES (1)");
 		}
 	}
 
-	if (!transactionSeen) throw std::runtime_error("schema script did not start a transaction");
-	if (sqlite3_get_autocommit(database) == 0) throw std::runtime_error("schema script left a transaction active");
-	if (failAfterFirstPersistentSchemaChange && !injectedFailure) {
-		throw std::runtime_error("forced-failure point was not reached");
+	if (!transactionSeen || !commitMarkerSeen) throw std::runtime_error("schema script must contain one BEGIN IMMEDIATE and one COMMIT marker");
+	if (sqlite3_get_autocommit(database) != 0) throw std::runtime_error("schema script left its transaction before final validation");
+	if (failurePoint == InitializationFailurePoint::AfterFirstPersistentSchemaChange && !injectedFailure) {
+		throw std::runtime_error("forced DDL-failure point was not reached");
 	}
 }
 
@@ -218,7 +254,7 @@ void ValidateIntegrity(sqlite3* database) {
 	}
 }
 
-void ValidateSchemaAndVersion(sqlite3* database, const TestOnlySchemaIdentity& identity, bool requireWalMode) {
+void ValidateSchemaAndVersion(sqlite3* database, const TestOnlySchemaIdentity& identity, bool requireWalMode, bool forceFailure = false) {
 	const int userVersion = ReadSingleInteger(database, "PRAGMA user_version", "PRAGMA user_version");
 	if (userVersion != identity.userVersion()) throw std::runtime_error("unsupported SQLite user_version");
 
@@ -240,6 +276,7 @@ void ValidateSchemaAndVersion(sqlite3* database, const TestOnlySchemaIdentity& i
 		throw std::runtime_error("database journal mode is not WAL");
 	}
 	ValidateIntegrity(database);
+	if (forceFailure) throw std::runtime_error("injected final schema validation failure before commit");
 }
 
 sqlite3* OpenDatabase(const std::filesystem::path& path, int flags) {
@@ -312,29 +349,38 @@ TestOnlySchemaIdentity CreateTestOnlySchemaIdentity(std::string_view schemaSql, 
 	if (expectedUserVersion <= 0) throw std::invalid_argument("test-only user_version must be positive");
 	sqlite3* raw = OpenDatabase(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX);
 	Connection database(raw);
-	ExecuteScript(database.nativeHandle(), schemaSql, false);
-	const int actualVersion = ReadSingleInteger(database.nativeHandle(), "PRAGMA user_version", "PRAGMA user_version");
-	if (actualVersion != expectedUserVersion) throw std::runtime_error("test schema SQL set an unexpected user_version");
-	const auto objects = ReadSchema(database.nativeHandle());
-	if (objects.empty()) throw std::runtime_error("test schema SQL created no persistent schema objects");
-	return TestOnlySchemaIdentity(expectedUserVersion, std::string(schemaSql), objects);
+	ConfigureConnection(database.nativeHandle());
+	RollbackOnExit rollback(database.nativeHandle());
+	ExecuteScript(database.nativeHandle(), schemaSql, InitializationFailurePoint::None, false);
+	const TestOnlySchemaIdentity identity(
+		expectedUserVersion,
+		std::string(schemaSql),
+		ReadSchema(database.nativeHandle()));
+	if (identity.schemaObjects().empty()) throw std::runtime_error("test schema SQL created no persistent schema objects");
+	ValidateSchemaAndVersion(database.nativeHandle(), identity, false);
+	Execute(database.nativeHandle(), "COMMIT");
+	if (sqlite3_get_autocommit(database.nativeHandle()) == 0) throw std::runtime_error("test-only identity transaction did not commit");
+	return identity;
 }
 
 void InitializeNewForTesting(
 	const std::filesystem::path& path,
 	const TestOnlySchemaIdentity& identity,
 	std::string_view schemaSql,
-	bool failAfterFirstPersistentSchemaChange) {
+	InitializationFailurePoint failurePoint) {
 	if (schemaSql != identity.schemaSql()) {
 		throw std::invalid_argument("test schema SQL differs from the supplied test-only identity");
 	}
 	CreateExclusiveEmptyFile(path);
 	Connection database(OpenDatabase(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX));
+	ConfigureConnection(database.nativeHandle(), true);
 	RollbackOnExit rollback(database.nativeHandle());
 	try {
-		ExecuteScript(database.nativeHandle(), schemaSql, failAfterFirstPersistentSchemaChange);
-		ConfigureConnection(database.nativeHandle());
-		ValidateSchemaAndVersion(database.nativeHandle(), identity, true);
+		ExecuteScript(database.nativeHandle(), schemaSql, failurePoint, true);
+		ValidateSchemaAndVersion(database.nativeHandle(), identity, true,
+			failurePoint == InitializationFailurePoint::DuringFinalValidation);
+		Execute(database.nativeHandle(), "COMMIT");
+		if (sqlite3_get_autocommit(database.nativeHandle()) == 0) throw std::runtime_error("validated initialization did not commit");
 	} catch (const std::exception& initializationError) {
 		const std::string detail = initializationError.what();
 		try {
