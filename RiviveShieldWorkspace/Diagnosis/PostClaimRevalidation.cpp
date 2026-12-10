@@ -1,6 +1,4 @@
-﻿#include "PostClaimRevalidation.h"
-
-#include <algorithm>
+#include "PostClaimRevalidation.h"
 
 namespace rivive::rs25 {
 namespace {
@@ -108,7 +106,7 @@ PostClaimRevalidationReport revalidateAfterConfirmedClaim(
             "Dispatch receipt does not match incident, attempt, recordVersion, or claim timestamp.");
     }
 
-    // 3. Link attempt to stored plan and explicit Approve decision on the same incident.
+    // 3. Link attempt to unique stored plan and unique explicit Approve decision on the same incident.
     if (input.planId.empty() || input.planRevision == 0 || input.approvalId.empty()) {
         return reject(
             p3_draft::ErrorCode::InvalidArgument,
@@ -125,8 +123,12 @@ PostClaimRevalidationReport revalidateAfterConfirmedClaim(
     const p3_draft::RepairPlan* matchedPlan = nullptr;
     for (const auto& plan : input.record.incident.plans) {
         if (plan.id == input.planId && plan.revision == input.planRevision) {
+            if (matchedPlan != nullptr) {
+                return reject(
+                    p3_draft::ErrorCode::Conflict,
+                    "Duplicate plan identifier and revision found on the incident.");
+            }
             matchedPlan = &plan;
-            break;
         }
     }
     if (matchedPlan == nullptr) {
@@ -153,8 +155,12 @@ PostClaimRevalidationReport revalidateAfterConfirmedClaim(
     const p3_draft::Approval* matchedApproval = nullptr;
     for (const auto& approval : input.record.incident.approvals) {
         if (approval.id == input.approvalId) {
+            if (matchedApproval != nullptr) {
+                return reject(
+                    p3_draft::ErrorCode::Conflict,
+                    "Duplicate approval identifier found on the incident.");
+            }
             matchedApproval = &approval;
-            break;
         }
     }
     if (matchedApproval == nullptr) {
@@ -177,23 +183,31 @@ PostClaimRevalidationReport revalidateAfterConfirmedClaim(
             "Approval incidentRevision does not match explicit pre-claim incident revision.");
     }
 
-    // 4. Timeline checks: not expired (now < expiresAt), claim within [preparedAt, now],
-    //    and fresh observation not from the future and not predating claim.
+    // 4. Timeline checks: plan created <= approval decided <= attempt prepared <= dispatch claimed <= now,
+    //    plan not expired (now < expiresAt), and fresh observation within [claimedAt, now].
     const p3_draft::UtcTime claimedAt = *matchedAttempt->dispatchClaimedAt;
     if (input.now >= matchedPlan->expiresAt) {
         return reject(
             p3_draft::ErrorCode::Stale,
             "Plan has expired or evaluation time equals expiration time.");
     }
+    if (matchedAttempt->preparedAt < matchedPlan->createdAt) {
+        return reject(
+            p3_draft::ErrorCode::InvalidArgument,
+            "Attempt preparation timestamp precedes plan creation.");
+    }
     if (claimedAt < matchedAttempt->preparedAt || claimedAt > input.now) {
         return reject(
             p3_draft::ErrorCode::InvalidArgument,
             "Dispatch claim timestamp is before attempt preparation or in the future.");
     }
-    if (matchedApproval->decidedAt < matchedPlan->createdAt || matchedApproval->decidedAt > input.now) {
+    if (matchedApproval->decidedAt < matchedPlan->createdAt ||
+        matchedApproval->decidedAt > matchedAttempt->preparedAt ||
+        matchedApproval->decidedAt > claimedAt ||
+        matchedApproval->decidedAt > input.now) {
         return reject(
             p3_draft::ErrorCode::ApprovalRequired,
-            "Approval timestamp is outside valid plan creation to evaluation bounds.");
+            "Approval timestamp violates plan creation <= approval <= attempt preparation <= dispatch claim.");
     }
 
     // 5. Fresh live observation and complete process identity + state matching action.

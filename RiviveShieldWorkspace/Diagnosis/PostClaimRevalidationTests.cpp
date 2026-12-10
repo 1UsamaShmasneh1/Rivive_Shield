@@ -30,6 +30,7 @@ rivive::rs25::PostClaimRevalidationInput makeValidStopInput() {
     const p3::AttemptId attId = "att-1";
     const p3::Version recVer = 5;
 
+    // Ordering: createdAt (100000) <= decidedAt (105000) <= preparedAt (110000) <= claimedAt (120000)
     p3::RepairPlan plan{};
     plan.id = planId;
     plan.incidentId = incId;
@@ -176,7 +177,42 @@ int main() {
         check("approval: non-Approve decision is rejected", !res.valid);
     }
 
-    // 7. now == expiresAt, claim before preparedAt or in future, or stale/future observation
+    // 7. Approval decided after attempt preparation (even before now) is rejected
+    {
+        auto in = makeValidStopInput();
+        in.record.incident.approvals[0].decidedAt = tMs(115000);
+        in.now = tMs(125000);
+        const auto res = revalidateAfterConfirmedClaim(in);
+        check("timing: approval after attempt preparation (before now) is rejected", !res.valid);
+    }
+
+    // 8. Approval decided after dispatch claim (even before now) is rejected
+    {
+        auto in = makeValidStopInput();
+        in.record.attempts[0].preparedAt = tMs(106000);
+        in.record.incident.approvals[0].decidedAt = tMs(122000);
+        in.now = tMs(125000);
+        const auto res = revalidateAfterConfirmedClaim(in);
+        check("timing: approval after dispatch claim (before now) is rejected", !res.valid);
+    }
+
+    // 9. Duplicate plan with same (planId, planRevision) is rejected
+    {
+        auto in = makeValidStopInput();
+        in.record.incident.plans.push_back(in.record.incident.plans[0]);
+        const auto res = revalidateAfterConfirmedClaim(in);
+        check("duplicate: duplicate (planId, planRevision) is rejected", !res.valid);
+    }
+
+    // 10. Duplicate approval with same approvalId is rejected
+    {
+        auto in = makeValidStopInput();
+        in.record.incident.approvals.push_back(in.record.incident.approvals[0]);
+        const auto res = revalidateAfterConfirmedClaim(in);
+        check("duplicate: duplicate approvalId is rejected", !res.valid);
+    }
+
+    // 11. now == expiresAt, claim before preparedAt or in future, or stale/future observation
     {
         auto in = makeValidStopInput();
         in.now = in.record.incident.plans[0].expiresAt;
@@ -184,7 +220,7 @@ int main() {
         check("timing: now == expiresAt is rejected", !res.valid);
     }
 
-    // 8. Mismatched session/generation/PID/token, incomplete identity, wrong target state, or non-fresh observation
+    // 12. Mismatched session/generation/PID/token, incomplete identity, wrong target state, or non-fresh observation
     {
         auto in = makeValidStopInput();
         in.liveObservation.observation.identity.generation = 999;
@@ -192,7 +228,7 @@ int main() {
         check("identity: generation mismatch is rejected", !res.valid);
     }
 
-    // 9. Original pre-claim AwaitingApproval path on PlanPolicy remains intact
+    // 13. Original pre-claim AwaitingApproval path on PlanPolicy remains intact
     {
         p3::RepairPlan plan{};
         plan.id = "p-pre-1";
@@ -225,7 +261,7 @@ int main() {
         obs.observedAt = tMs(20000);
 
         p3::TargetConfiguration cfg{};
-        cfg.executablePath = "C:\\\\RiviveShield\\\\owned-target.exe";
+        cfg.executablePath = "C:\\RiviveShield\\owned-target.exe";
         cfg.loopbackPort = 8080;
         p3::PlanPolicy policy(cfg);
         const auto status = policy.revalidate(plan, approval, inc, obs, tMs(25000));
