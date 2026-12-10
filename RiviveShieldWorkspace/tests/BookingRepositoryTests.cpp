@@ -560,6 +560,24 @@ void testCrash(const std::wstring& executable, bool commitBeforeSignal) {
 void testBusyTimeout() {
 	Fixture fixture;
 	createStore(fixture);
+	{
+    SqliteBookingRepository repository({
+        fixture.databaseString(), std::chrono::milliseconds(5000),
+        SqliteOpenMode::OpenExisting});
+    (void)repository;
+}
+for (const int timeout : {-1, 5001}) {
+    bool rejected = false;
+    try {
+        SqliteBookingRepository repository({
+            fixture.databaseString(), std::chrono::milliseconds(timeout),
+            SqliteOpenMode::OpenExisting});
+        (void)repository;
+    } catch (const std::runtime_error& error) {
+        rejected = std::string(error.what()) == "invalid SQLite configuration";
+    }
+    require(rejected, "invalid SQLite busy timeout was not rejected");
+}
 	sqlite3* lock = nullptr;
 	require(sqlite3_open_v2(fixture.databaseString().c_str(), &lock, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK,
 			"busy test lock connection open failed");
