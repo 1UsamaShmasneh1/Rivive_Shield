@@ -1,4 +1,4 @@
-﻿# CMakeList.txt : CMake project for RiviveShieldWorkspace, include source and define
+# CMakeList.txt : CMake project for RiviveShieldWorkspace, include source and define
 # project specific logic here.
 #
 cmake_minimum_required (VERSION 3.10)
@@ -20,4 +20,17 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_subdirectory("RiviveShield")
 
+add_subdirectory("third_party/sqlite")
+set(RS24_BOOKING_SCHEMA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/schemas/booking_proposed.sql")
+file(READ "${RS24_BOOKING_SCHEMA_FILE}" RS24_BOOKING_SCHEMA_SQL)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/BookingBackend/SqliteBookingSchema.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/SqliteBookingSchema.h"
+    @ONLY
+)
+include(CTest)
 add_subdirectory("BookingBackend")
+if(BUILD_TESTING)
+    add_subdirectory("tests")
+endif()
