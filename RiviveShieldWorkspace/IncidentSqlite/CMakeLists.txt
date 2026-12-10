@@ -48,4 +48,24 @@ if(BUILD_TESTING)
 			COMMAND rs24_incident_sqlite_open_validation_tests --case "${test_case}")
 		set_tests_properties("RS24_incident_sqlite_open_${test_case}" PROPERTIES TIMEOUT 30)
 	endforeach()
+
+	add_executable(rs24_incident_sqlite_history_roundtrip_tests
+		"../tests/IncidentSqliteHistoryRoundTripTests.cpp"
+	)
+	target_include_directories(rs24_incident_sqlite_history_roundtrip_tests PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}"
+		"${CMAKE_CURRENT_BINARY_DIR}/generated"
+		"${PROJECT_SOURCE_DIR}/IncidentCodec"
+		"${PROJECT_SOURCE_DIR}/../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts"
+	)
+	target_link_libraries(rs24_incident_sqlite_history_roundtrip_tests PRIVATE
+		rs24_incident_json_codec
+		rs24_incident_sqlite_open_validation
+	)
+
+	foreach(test_case IN ITEMS history_roundtrip history_corrupt_snapshot)
+		add_test(NAME "RS24_incident_${test_case}"
+			COMMAND rs24_incident_sqlite_history_roundtrip_tests --case "${test_case}")
+		set_tests_properties("RS24_incident_${test_case}" PROPERTIES TIMEOUT 30)
+	endforeach()
 endif()
