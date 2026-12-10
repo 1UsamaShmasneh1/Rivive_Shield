@@ -378,7 +378,7 @@ SqliteBookingRepository::SqliteBookingRepository(SqliteConfiguration configurati
 	}
 	if (configuration_.databasePath.empty() || configuration_.databasePath.find('\0') != std::string::npos ||
 		configuration_.busyTimeout.count() < 0 ||
-		configuration_.busyTimeout.count() > std::numeric_limits<int>::max()) {
+		configuration_.busyTimeout.count() > 5000) {
 		fail("invalid SQLite configuration");
 	}
 
