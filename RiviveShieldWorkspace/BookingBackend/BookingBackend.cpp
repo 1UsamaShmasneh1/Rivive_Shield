@@ -1,4 +1,4 @@
-﻿#include <iostream>
+#include <iostream>
 #include <sqlite3.h>
 #include <httplib.h>
 #include "../../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts/p3_draft.hpp"
@@ -9,19 +9,59 @@
 #include <locale>
 
 #ifndef RS08_HTTP_TESTS
+#include <charconv>
+#include <chrono>
+#include <exception>
+#include <filesystem>
+#include <string_view>
+#include <system_error>
 
-
-int main()
+int main(int argc, char** argv)
 {
-    std::cerr
-        << "RS-08: Backend startup is pending "
-        << "RS-24 SQLite repository integration.\n";
+    using namespace rivive::p3_draft;
 
-    return 1;
+    if (argc != 3) {
+        std::cerr << "Usage: BookingBackend.exe <absolute-existing-db-path> <loopback-port>\n";
+        return 2;
+    }
+
+    const std::string_view portText(argv[2]);
+    unsigned int port = 0;
+    const auto parsed = std::from_chars(portText.data(), portText.data() + portText.size(), port);
+    if (parsed.ec != std::errc{} || parsed.ptr != portText.data() + portText.size() ||
+        port == 0 || port > 65535) {
+        std::cerr << "Invalid loopback port.\n";
+        return 2;
+    }
+
+    try {
+        const auto path = std::filesystem::path(argv[1]);
+        if (!path.is_absolute() || !std::filesystem::is_regular_file(path)) {
+            std::cerr << "Booking database must be an existing file at an absolute path.\n";
+            return 2;
+        }
+
+        SqliteBookingRepository repository({
+            path.u8string(), std::chrono::milliseconds{2000}, SqliteOpenMode::OpenExisting
+        });
+        BookingService service(repository, [] {
+            return std::chrono::time_point_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now());
+        });
+        BookingHttpServer server(service, {
+            "127.0.0.1", static_cast<std::uint16_t>(port), "", 8192, std::chrono::milliseconds{5000}
+        });
+        const auto result = server.run();
+        if (!std::holds_alternative<std::monostate>(result)) {
+            std::cerr << "Booking HTTP server could not start on loopback.\n";
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Booking backend startup failed: " << error.what() << '\n';
+        return 1;
+    }
 }
-
-
-
 #endif
 
 namespace rivive::p3_draft
