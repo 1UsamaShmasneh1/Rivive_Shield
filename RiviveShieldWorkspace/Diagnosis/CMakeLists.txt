@@ -40,7 +40,11 @@ endforeach()
 
 if(MSVC)
     string(REGEX REPLACE "(^| )/W[0-4]( |$)" " " CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-    foreach(target rs25_rules rs25_win_ownership rs25_catalogue_checks rs25_proposal_checks rs25_post_claim_revalidation_checks rs25_win_proof_checks rs25_workspace_integration_checks)
+add_executable(rs25_recovery_p03_workflow_checks RecoveryP03WorkflowTests.cpp)
+target_link_libraries(rs25_recovery_p03_workflow_checks PRIVATE rs25_rules)
+add_test(NAME rs25_recovery_p03_workflow_checks COMMAND rs25_recovery_p03_workflow_checks)
+
+    foreach(target rs25_rules rs25_win_ownership rs25_catalogue_checks rs25_proposal_checks rs25_post_claim_revalidation_checks rs25_win_proof_checks rs25_workspace_integration_checks rs25_recovery_p03_workflow_checks)
         target_compile_options(${target} PRIVATE /W4 /WX /permissive-)
     endforeach()
 endif()
