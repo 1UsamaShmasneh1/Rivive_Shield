@@ -1,0 +1,5 @@
+#pragma once
+
+namespace rivive::p3_draft::detail {
+inline constexpr char kBookingSchemaSql[] = R"RS24(@RS24_BOOKING_SCHEMA_SQL@)RS24";
+}
