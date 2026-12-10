@@ -1,4 +1,4 @@
-﻿# CMakeList.txt : CMake project for RiviveShieldWorkspace, include source and define
+# CMakeList.txt : CMake project for RiviveShieldWorkspace, include source and define
 # project specific logic here.
 #
 cmake_minimum_required (VERSION 3.10)
@@ -28,9 +28,10 @@ configure_file(
 )
 
 add_subdirectory("RiviveShield")
+include(CTest)
 add_subdirectory("BookingBackend")
 
-include(CTest)
+
 add_subdirectory("IncidentCodec")
 if(BUILD_TESTING)
     add_subdirectory("tests")
