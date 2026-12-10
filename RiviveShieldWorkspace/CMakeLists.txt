@@ -32,6 +32,7 @@ add_subdirectory("BookingBackend")
 
 include(CTest)
 add_subdirectory("IncidentCodec")
+add_subdirectory("IncidentSqlite")
 if(BUILD_TESTING)
     add_subdirectory("tests")
 endif()

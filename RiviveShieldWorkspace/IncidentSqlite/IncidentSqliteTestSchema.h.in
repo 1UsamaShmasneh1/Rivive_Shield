@@ -1,0 +1,5 @@
+#pragma once
+
+namespace rivive::rs24::incident_sqlite_testing {
+inline constexpr char kReviewSchemaSqlForTesting[] = R"RS24SQL(@RS24_INCIDENT_TEST_SCHEMA_SQL@)RS24SQL";
+}
