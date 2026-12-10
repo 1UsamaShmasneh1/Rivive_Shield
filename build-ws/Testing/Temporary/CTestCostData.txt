@@ -1,5 +1,0 @@
-rs25_catalogue_checks 1 0.0754702
-rs25_proposal_checks 1 0.089777
-rs25_win_proof_checks 1 1.26278
-rs25_workspace_integration_checks 1 0.12368
----
