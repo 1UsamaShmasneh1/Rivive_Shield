@@ -121,12 +121,70 @@ int main() {
               diagOk->proposedPlan->action == ActionId::ForceStopOwnedTarget);
 
         if (diagOk && diagOk->proposedPlan.has_value()) {
-            const auto& plan = *diagOk->proposedPlan; const Approval approval{"app-1", plan.id, plan.revision, incident.id, incident.revision, ApprovalDecision::Approve, now, "admin"};
-            auto liveObs = processOwner.observe();
+            const auto& plan = *diagOk->proposedPlan;
+            auto awaiting = incident;
+            awaiting.status = IncidentStatus::AwaitingApproval;
+            ++awaiting.revision;
+            awaiting.plans.push_back(plan);
+            const Approval approval{"app-1", plan.id, plan.revision, awaiting.id,
+                                    awaiting.revision, ApprovalDecision::Approve, now, "admin"};
+            const auto liveObs = processOwner.observe();
             const auto* po = std::get_if<ProcessObservation>(&liveObs);
-            check("integration: real PlanPolicy::revalidate passes",
-                  po != nullptr && std::holds_alternative<std::monostate>(
-                      realPolicy.revalidate(*diagOk->proposedPlan, approval, incident, *po, now)));
+            check("running process observation available for pre-claim tests", po != nullptr);
+            if (po) {
+                const auto run = [&](const RepairPlan& p, const Approval& a, const Incident& i,
+                                     const ProcessObservation& o, UtcTime t) {
+                    return realPolicy.revalidate(p, a, i, o, t);
+                };
+                const auto rejects = [&](const char* name, const Status& result, ErrorCode expected) {
+                    const auto* err = std::get_if<Error>(&result);
+                    check(name, err && err->code == expected);
+                };
+                check("AwaitingApproval accepts exact approval before claim",
+                      std::holds_alternative<std::monostate>(run(plan, approval, awaiting, *po, now)));
+                rejects("Diagnosing is proposal-only", run(plan, approval, incident, *po, now), ErrorCode::Conflict);
+                auto later = awaiting;
+                later.status = IncidentStatus::Executing;
+                ++later.revision;
+                rejects("already-claimed phase cannot re-enter pre-claim gate",
+                        run(plan, approval, later, *po, now), ErrorCode::Conflict);
+                auto invalid = approval;
+                invalid.decision = ApprovalDecision::Reject;
+                rejects("reject decision stays blocked", run(plan, invalid, awaiting, *po, now), ErrorCode::ApprovalRequired);
+                invalid = approval;
+                invalid.incidentId = "different-incident";
+                rejects("approval incident mismatch", run(plan, invalid, awaiting, *po, now), ErrorCode::ApprovalRequired);
+                invalid = approval;
+                --invalid.incidentRevision;
+                rejects("approval revision mismatch", run(plan, invalid, awaiting, *po, now), ErrorCode::ApprovalRequired);
+                invalid = approval;
+                ++invalid.planRevision;
+                rejects("plan revision mismatch", run(plan, invalid, awaiting, *po, now), ErrorCode::ApprovalRequired);
+                invalid = approval;
+                invalid.decidedAt = now + std::chrono::milliseconds(1);
+                rejects("future approval", run(plan, invalid, awaiting, *po, now), ErrorCode::ApprovalRequired);
+                rejects("plan expiry boundary", run(plan, approval, awaiting, *po, plan.expiresAt), ErrorCode::InvalidArgument);
+                auto changed = *po;
+                ++changed.identity.generation;
+                rejects("changed ownership generation", run(plan, approval, awaiting, changed, now), ErrorCode::Stale);
+                changed = *po;
+                changed.state = ProcessState::Exited;
+                rejects("force-stop requires running target", run(plan, approval, awaiting, changed, now), ErrorCode::Stale);
+                auto startPlan = plan;
+                startPlan.id = "separately-approved-start";
+                startPlan.action = ActionId::StartStoppedOwnedTarget;
+                auto startApproval = approval;
+                startApproval.id = "start-approval";
+                startApproval.planId = startPlan.id;
+                auto startIncident = awaiting;
+                startIncident.plans.push_back(startPlan);
+                rejects("stop approval cannot authorize start", run(startPlan, approval, startIncident, changed, now),
+                        ErrorCode::ApprovalRequired);
+                rejects("start requires exited target", run(startPlan, startApproval, startIncident, *po, now),
+                        ErrorCode::Stale);
+                check("separate start approval passes pre-claim policy for exited target",
+                      std::holds_alternative<std::monostate>(run(startPlan, startApproval, startIncident, changed, now)));
+            }
         }
 
         (void)processOwner.forceStop(*ownerId, SteadyTime::clock::now() + std::chrono::seconds(5));
