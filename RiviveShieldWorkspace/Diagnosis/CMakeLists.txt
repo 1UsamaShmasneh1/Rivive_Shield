@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.10)
 project(RiviveShieldRS25Checks LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,7 @@ add_library(rs25_rules STATIC
     CompiledRuleCatalogue.cpp
     DiagnosisProposal.cpp
     PlanPolicy.cpp
+  PostClaimRevalidation.cpp
 )
 
 add_library(rs25_win_ownership STATIC
@@ -25,8 +26,9 @@ add_executable(rs25_catalogue_checks CompiledRuleCatalogueTests.cpp)
 add_executable(rs25_proposal_checks DiagnosisProposalTests.cpp)
 add_executable(rs25_win_proof_checks WindowsOwnedProofTests.cpp)
 add_executable(rs25_workspace_integration_checks WorkspaceIntegrationTests.cpp)
+add_executable(rs25_post_claim_revalidation_checks PostClaimRevalidationTests.cpp)
 
-foreach(check rs25_catalogue_checks rs25_proposal_checks)
+foreach(check rs25_catalogue_checks rs25_proposal_checks rs25_post_claim_revalidation_checks)
     target_link_libraries(${check} PRIVATE rs25_rules)
     add_test(NAME ${check} COMMAND ${check})
 endforeach()
@@ -38,7 +40,7 @@ endforeach()
 
 if(MSVC)
     string(REGEX REPLACE "(^| )/W[0-4]( |$)" " " CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-    foreach(target rs25_rules rs25_win_ownership rs25_catalogue_checks rs25_proposal_checks rs25_win_proof_checks rs25_workspace_integration_checks)
+    foreach(target rs25_rules rs25_win_ownership rs25_catalogue_checks rs25_proposal_checks rs25_post_claim_revalidation_checks rs25_win_proof_checks rs25_workspace_integration_checks)
         target_compile_options(${target} PRIVATE /W4 /WX /permissive-)
     endforeach()
 endif()
