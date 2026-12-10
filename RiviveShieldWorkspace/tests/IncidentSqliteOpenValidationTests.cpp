@@ -410,24 +410,46 @@ int RunInitializationWorker(const std::filesystem::path& path, const std::wstrin
 	}
 }
 
+void VerifyDatabaseContents(sqlite3* database, int expectedVersion) {
+	TestStatement quickCheck(database, "PRAGMA quick_check");
+	Require(sqlite3_step(quickCheck.get()) == SQLITE_ROW && sqlite3_column_type(quickCheck.get(), 0) == SQLITE_TEXT &&
+		std::string(reinterpret_cast<const char*>(sqlite3_column_text(quickCheck.get(), 0))) == "ok" &&
+		sqlite3_step(quickCheck.get()) == SQLITE_DONE, "separate verifier quick_check was not exactly ok");
+	TestStatement schemaCount(database,
+		"SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+	Require(sqlite3_step(schemaCount.get()) == SQLITE_ROW, "separate verifier could not count project tables");
+	const int projectTables = sqlite3_column_int(schemaCount.get(), 0);
+	Require(sqlite3_step(schemaCount.get()) == SQLITE_DONE, "separate verifier returned multiple table counts");
+	Require(expectedVersion == 0 ? projectTables == 0 : projectTables > 0,
+		expectedVersion == 0 ? "crash recovery left project tables behind" : "committed schema has no project tables");
+	Require(ReadPragmaInt(database, "PRAGMA user_version") == expectedVersion,
+		"separate verifier found an unexpected user_version");
+	if (expectedVersion == 1) {
+		TestStatement versionMarker(database,
+			"SELECT singleton, version FROM incident_schema_version ORDER BY singleton");
+		Require(sqlite3_step(versionMarker.get()) == SQLITE_ROW &&
+			sqlite3_column_type(versionMarker.get(), 0) == SQLITE_INTEGER &&
+			sqlite3_column_type(versionMarker.get(), 1) == SQLITE_INTEGER &&
+			sqlite3_column_int64(versionMarker.get(), 0) == 1 &&
+			sqlite3_column_int64(versionMarker.get(), 1) == 1,
+			"committed database does not contain exactly the expected schema identity row");
+		Require(sqlite3_step(versionMarker.get()) == SQLITE_DONE,
+			"committed database contains extra schema identity rows");
+	}
+	Require(ReadPragmaText(database, "PRAGMA journal_mode") == "wal",
+		"separate verifier found unexpected journal_mode");
+}
+
 int VerifyDatabaseInSeparateProcess(const std::filesystem::path& path, int expectedVersion) {
 	try {
-		RawDatabase database(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
-		TestStatement quickCheck(database.get(), "PRAGMA quick_check");
-		Require(sqlite3_step(quickCheck.get()) == SQLITE_ROW && sqlite3_column_type(quickCheck.get(), 0) == SQLITE_TEXT &&
-			std::string(reinterpret_cast<const char*>(sqlite3_column_text(quickCheck.get(), 0))) == "ok" &&
-			sqlite3_step(quickCheck.get()) == SQLITE_DONE, "separate verifier quick_check was not exactly ok");
-		TestStatement schemaCount(database.get(),
-			"SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-		Require(sqlite3_step(schemaCount.get()) == SQLITE_ROW, "separate verifier could not count project tables");
-		const int projectTables = sqlite3_column_int(schemaCount.get(), 0);
-		Require(sqlite3_step(schemaCount.get()) == SQLITE_DONE, "separate verifier returned multiple table counts");
-		Require(expectedVersion == 0 ? projectTables == 0 : projectTables > 0,
-			expectedVersion == 0 ? "crash recovery left project tables behind" : "committed schema has no project tables");
-		Require(ReadPragmaInt(database.get(), "PRAGMA user_version") == expectedVersion,
-			"separate verifier found an unexpected user_version");
-		Require(ReadPragmaText(database.get(), "PRAGMA journal_mode") == "wal",
-			"separate verifier found unexpected journal_mode");
+		if (expectedVersion == 1) {
+			const auto identity = TestSchemaIdentity();
+			auto validated = incident_sqlite::OpenExisting(path, identity);
+			VerifyDatabaseContents(validated.nativeHandle(), expectedVersion);
+		} else {
+			RawDatabase database(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
+			VerifyDatabaseContents(database.get(), expectedVersion);
+		}
 		const std::filesystem::path walPath(path.wstring() + L"-wal");
 		const bool walExists = std::filesystem::exists(walPath);
 		const auto walBytes = walExists ? std::filesystem::file_size(walPath) : 0;
@@ -481,10 +503,15 @@ void RunCrashBoundaryTest(const std::wstring& executable, bool allowCommit) {
 			Require(GetExitCodeProcess(worker.hProcess, &exitCode) != 0 && exitCode == 0,
 				"worker failed after being released to COMMIT");
 		} else {
+			DWORD workerExitCode = STILL_ACTIVE;
+			Require(GetExitCodeProcess(worker.hProcess, &workerExitCode) != 0 && workerExitCode == STILL_ACTIVE,
+				"pre-COMMIT worker exited before forced termination");
 			Require(TerminateProcess(worker.hProcess, 98) != 0,
 				"could not abruptly terminate the owned pre-COMMIT worker");
 			Require(WaitForSingleObject(worker.hProcess, 10000) == WAIT_OBJECT_0,
-				"terminated worker process did not exit");
+				"terminated worker process did not exit before the bounded wait");
+			Require(GetExitCodeProcess(worker.hProcess, &workerExitCode) != 0 && workerExitCode == 98,
+				"terminated worker process did not report exit code 98");
 		}
 		CloseChildHandles(worker);
 		RunVerifierProcess(executable, path, allowCommit ? 1 : 0);
