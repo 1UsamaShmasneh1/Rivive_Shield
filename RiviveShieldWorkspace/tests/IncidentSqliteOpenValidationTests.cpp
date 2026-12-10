@@ -12,6 +12,13 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 namespace incident_sqlite = ::rivive::rs24::incident_sqlite_testing;
 namespace {
 
@@ -326,14 +333,177 @@ void TestJournalModeSurvivesTransactionRollback() {
 		"journal_mode=WAL did not persist independently of the rolled-back schema transaction");
 }
 
+#ifdef _WIN32
+std::wstring QuoteWindowsArgument(const std::wstring& argument) {
+	return L"\"" + argument + L"\"";
 }
 
-int main(int argc, char** argv) {
-	if (argc != 3 || std::string(argv[1]) != "--case") {
-		std::cerr << "usage: rs24_incident_sqlite_open_validation_tests --case <name>\n";
-		return 2;
+std::string NarrowAscii(const std::wstring& value) {
+	std::string result;
+	result.reserve(value.size());
+	for (const wchar_t character : value) {
+		Require(character >= 0 && character <= 0x7f, "test mode argument is not ASCII");
+		result.push_back(static_cast<char>(character));
 	}
-	const std::string selected = argv[2];
+	return result;
+}
+
+std::wstring CurrentExecutablePath() {
+	std::vector<wchar_t> buffer(32768);
+	const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+	Require(length != 0 && length < buffer.size(), "could not determine test executable path");
+	return std::wstring(buffer.data(), length);
+}
+
+PROCESS_INFORMATION StartOwnedChild(const std::wstring& commandLine) {
+	STARTUPINFOW startup{};
+	startup.cb = sizeof(startup);
+	PROCESS_INFORMATION process{};
+	std::wstring mutableCommandLine = commandLine;
+	Require(CreateProcessW(nullptr, mutableCommandLine.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+		&startup, &process) != 0, "could not start owned Incident SQLite test process");
+	return process;
+}
+
+void CloseChildHandles(PROCESS_INFORMATION& process) {
+	if (process.hThread) CloseHandle(process.hThread);
+	if (process.hProcess) CloseHandle(process.hProcess);
+	process.hThread = nullptr;
+	process.hProcess = nullptr;
+}
+
+void StopOwnedChild(PROCESS_INFORMATION& process) {
+	if (process.hProcess) {
+		DWORD exitCode = STILL_ACTIVE;
+		if (GetExitCodeProcess(process.hProcess, &exitCode) && exitCode == STILL_ACTIVE) {
+			TerminateProcess(process.hProcess, 99);
+			WaitForSingleObject(process.hProcess, 10000);
+		}
+		CloseChildHandles(process);
+	}
+}
+
+int RunInitializationWorker(const std::filesystem::path& path, const std::wstring& readyName, const std::wstring& gateName) {
+	HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, readyName.c_str());
+	HANDLE gate = OpenEventW(SYNCHRONIZE, FALSE, gateName.c_str());
+	if (!ready || !gate) {
+		if (ready) CloseHandle(ready);
+		if (gate) CloseHandle(gate);
+		std::cerr << "worker could not open synchronization events\n";
+		return 41;
+	}
+	try {
+		const auto identity = TestSchemaIdentity();
+		incident_sqlite::InitializeNewForTesting(path, identity, incident_sqlite::kReviewSchemaSqlForTesting,
+			incident_sqlite::InitializationFailurePoint::None, [ready, gate] {
+				Require(SetEvent(ready) != 0, "worker could not signal pre-COMMIT readiness");
+				Require(WaitForSingleObject(gate, 20000) == WAIT_OBJECT_0, "worker commit gate timed out");
+			}, true);
+		CloseHandle(ready);
+		CloseHandle(gate);
+		return 0;
+	} catch (const std::exception& error) {
+		std::cerr << "worker initialization failed: " << error.what() << '\n';
+		CloseHandle(ready);
+		CloseHandle(gate);
+		return 42;
+	}
+}
+
+int VerifyDatabaseInSeparateProcess(const std::filesystem::path& path, int expectedVersion) {
+	try {
+		RawDatabase database(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
+		TestStatement quickCheck(database.get(), "PRAGMA quick_check");
+		Require(sqlite3_step(quickCheck.get()) == SQLITE_ROW && sqlite3_column_type(quickCheck.get(), 0) == SQLITE_TEXT &&
+			std::string(reinterpret_cast<const char*>(sqlite3_column_text(quickCheck.get(), 0))) == "ok" &&
+			sqlite3_step(quickCheck.get()) == SQLITE_DONE, "separate verifier quick_check was not exactly ok");
+		TestStatement schemaCount(database.get(),
+			"SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+		Require(sqlite3_step(schemaCount.get()) == SQLITE_ROW, "separate verifier could not count project tables");
+		const int projectTables = sqlite3_column_int(schemaCount.get(), 0);
+		Require(sqlite3_step(schemaCount.get()) == SQLITE_DONE, "separate verifier returned multiple table counts");
+		Require(expectedVersion == 0 ? projectTables == 0 : projectTables > 0,
+			expectedVersion == 0 ? "crash recovery left project tables behind" : "committed schema has no project tables");
+		Require(ReadPragmaInt(database.get(), "PRAGMA user_version") == expectedVersion,
+			"separate verifier found an unexpected user_version");
+		Require(ReadPragmaText(database.get(), "PRAGMA journal_mode") == "wal",
+			"separate verifier found unexpected journal_mode");
+		const std::filesystem::path walPath(path.wstring() + L"-wal");
+		const bool walExists = std::filesystem::exists(walPath);
+		const auto walBytes = walExists ? std::filesystem::file_size(walPath) : 0;
+		if (expectedVersion == 0) {
+			Require(walExists && walBytes > 32, "crash test did not preserve uncommitted WAL frames for recovery inspection");
+		}
+		std::cout << "WAL inspection: journal_mode=wal, sidecar=" << (walExists ? "present" : "absent")
+			<< ", bytes=" << walBytes << '\n';
+		return 0;
+	} catch (const std::exception& error) {
+		std::cerr << "separate verifier failed: " << error.what() << '\n';
+		return 43;
+	}
+}
+
+int RunVerifierProcess(const std::wstring& executable, const std::filesystem::path& path, int expectedVersion) {
+	const std::wstring mode = expectedVersion == 0 ? L"--verify-uncommitted" : L"--verify-committed";
+	PROCESS_INFORMATION verifier = StartOwnedChild(QuoteWindowsArgument(executable) + L" " + mode + L" " +
+		QuoteWindowsArgument(path.wstring()));
+	const DWORD waitResult = WaitForSingleObject(verifier.hProcess, 10000);
+	DWORD exitCode = STILL_ACTIVE;
+	if (waitResult == WAIT_OBJECT_0) GetExitCodeProcess(verifier.hProcess, &exitCode);
+	else StopOwnedChild(verifier);
+	CloseChildHandles(verifier);
+	Require(waitResult == WAIT_OBJECT_0, "separate verification process timed out");
+	Require(exitCode == 0, "separate verification process rejected recovered database state");
+	return 0;
+}
+
+void RunCrashBoundaryTest(const std::wstring& executable, bool allowCommit) {
+	TemporaryDirectory temporary;
+	const auto path = temporary.path() / "crash-boundary.sqlite";
+	const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+	const std::wstring readyName = L"Local\\RS24-incident-ready-" + suffix;
+	const std::wstring gateName = L"Local\\RS24-incident-gate-" + suffix;
+	HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, readyName.c_str());
+	HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, gateName.c_str());
+	Require(ready != nullptr && gate != nullptr, "could not create named pre-COMMIT events");
+	PROCESS_INFORMATION worker{};
+	try {
+		const std::wstring command = QuoteWindowsArgument(executable) + L" --worker " +
+			QuoteWindowsArgument(path.wstring()) + L" " + QuoteWindowsArgument(readyName) + L" " + QuoteWindowsArgument(gateName);
+		worker = StartOwnedChild(command);
+		Require(WaitForSingleObject(ready, 15000) == WAIT_OBJECT_0,
+			"worker did not reach validated pre-COMMIT synchronization point");
+		if (allowCommit) {
+			Require(SetEvent(gate) != 0, "could not release worker to COMMIT");
+			Require(WaitForSingleObject(worker.hProcess, 15000) == WAIT_OBJECT_0,
+				"worker did not finish its successful COMMIT");
+			DWORD exitCode = STILL_ACTIVE;
+			Require(GetExitCodeProcess(worker.hProcess, &exitCode) != 0 && exitCode == 0,
+				"worker failed after being released to COMMIT");
+		} else {
+			Require(TerminateProcess(worker.hProcess, 98) != 0,
+				"could not abruptly terminate the owned pre-COMMIT worker");
+			Require(WaitForSingleObject(worker.hProcess, 10000) == WAIT_OBJECT_0,
+				"terminated worker process did not exit");
+		}
+		CloseChildHandles(worker);
+		RunVerifierProcess(executable, path, allowCommit ? 1 : 0);
+	} catch (...) {
+		StopOwnedChild(worker);
+		CloseHandle(ready);
+		CloseHandle(gate);
+		throw;
+	}
+	CloseHandle(ready);
+	CloseHandle(gate);
+}
+#endif
+
+int RunSelectedCase(const std::string& selected
+#ifdef _WIN32
+	, const std::wstring& executable
+#endif
+) {
 	const std::vector<std::pair<std::string, void (*)()>> tests = {
 		{"initialize_open_reopen", TestInitializeOpenReopen},
 		{"missing_no_create", TestMissingPathDoesNotCreate},
@@ -356,6 +526,50 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 	}
+#ifdef _WIN32
+	try {
+		if (selected == "crash_before_commit_recovery") RunCrashBoundaryTest(executable, false);
+		else if (selected == "commit_survives_reopen") RunCrashBoundaryTest(executable, true);
+		else {
+			std::cerr << "unknown test case: " << selected << '\n';
+			return 2;
+		}
+		std::cout << "PASS " << selected << '\n';
+		return 0;
+	} catch (const std::exception& error) {
+		std::cerr << "FAIL " << selected << ": " << error.what() << '\n';
+		return 1;
+	}
+#else
 	std::cerr << "unknown test case: " << selected << '\n';
 	return 2;
+#endif
 }
+
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+	if (argc == 5 && std::wstring(argv[1]) == L"--worker") {
+		return RunInitializationWorker(std::filesystem::path(argv[2]), argv[3], argv[4]);
+	}
+	if (argc == 3 && (std::wstring(argv[1]) == L"--verify-uncommitted" || std::wstring(argv[1]) == L"--verify-committed")) {
+		const int expectedVersion = std::wstring(argv[1]) == L"--verify-uncommitted" ? 0 : 1;
+		return VerifyDatabaseInSeparateProcess(std::filesystem::path(argv[2]), expectedVersion);
+	}
+	if (argc != 3 || std::wstring(argv[1]) != L"--case") {
+		std::cerr << "usage: rs24_incident_sqlite_open_validation_tests --case <name>\n";
+		return 2;
+	}
+	const std::wstring caseName(argv[2]);
+	return RunSelectedCase(NarrowAscii(caseName), CurrentExecutablePath());
+}
+#else
+int main(int argc, char** argv) {
+	if (argc != 3 || std::string(argv[1]) != "--case") {
+		std::cerr << "usage: rs24_incident_sqlite_open_validation_tests --case <name>\n";
+		return 2;
+	}
+	return RunSelectedCase(argv[2]);
+}
+#endif

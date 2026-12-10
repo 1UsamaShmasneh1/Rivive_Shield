@@ -367,7 +367,9 @@ void InitializeNewForTesting(
 	const std::filesystem::path& path,
 	const TestOnlySchemaIdentity& identity,
 	std::string_view schemaSql,
-	InitializationFailurePoint failurePoint) {
+	InitializationFailurePoint failurePoint,
+	std::function<void()> beforeCommitTestHook,
+	bool flushUncommittedPagesForTesting) {
 	if (schemaSql != identity.schemaSql()) {
 		throw std::invalid_argument("test schema SQL differs from the supplied test-only identity");
 	}
@@ -379,6 +381,11 @@ void InitializeNewForTesting(
 		ExecuteScript(database.nativeHandle(), schemaSql, failurePoint, true);
 		ValidateSchemaAndVersion(database.nativeHandle(), identity, true,
 			failurePoint == InitializationFailurePoint::DuringFinalValidation);
+		if (flushUncommittedPagesForTesting) {
+			CheckSqlite(database.nativeHandle(), sqlite3_db_cacheflush(database.nativeHandle()),
+				"flush uncommitted test pages to WAL");
+		}
+		if (beforeCommitTestHook) beforeCommitTestHook();
 		Execute(database.nativeHandle(), "COMMIT");
 		if (sqlite3_get_autocommit(database.nativeHandle()) == 0) throw std::runtime_error("validated initialization did not commit");
 	} catch (const std::exception& initializationError) {

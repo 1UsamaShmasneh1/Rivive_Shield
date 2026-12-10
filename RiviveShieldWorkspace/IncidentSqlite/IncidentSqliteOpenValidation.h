@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -55,7 +56,7 @@ public:
 
 private:
 	friend TestOnlySchemaIdentity CreateTestOnlySchemaIdentity(std::string_view, int);
-	friend void InitializeNewForTesting(const std::filesystem::path&, const TestOnlySchemaIdentity&, std::string_view, InitializationFailurePoint);
+	friend void InitializeNewForTesting(const std::filesystem::path&, const TestOnlySchemaIdentity&, std::string_view, InitializationFailurePoint, std::function<void()>, bool);
 	friend Connection OpenExisting(const std::filesystem::path&, const TestOnlySchemaIdentity&);
 	explicit Connection(sqlite3* database) noexcept;
 
@@ -67,7 +68,9 @@ void InitializeNewForTesting(
 	const std::filesystem::path& path,
 	const TestOnlySchemaIdentity& identity,
 	std::string_view schemaSql,
-	InitializationFailurePoint failurePoint = InitializationFailurePoint::None);
+	InitializationFailurePoint failurePoint = InitializationFailurePoint::None,
+	std::function<void()> beforeCommitTestHook = {},
+	bool flushUncommittedPagesForTesting = false);
 Connection OpenExisting(const std::filesystem::path& path, const TestOnlySchemaIdentity& identity);
 
 }
