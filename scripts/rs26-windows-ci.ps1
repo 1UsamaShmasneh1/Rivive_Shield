@@ -22,7 +22,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $VcpkgRoot 'vcpkg.exe'))) {
     & (Join-Path $VcpkgRoot 'bootstrap-vcpkg.bat') -disableMetrics
     if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed.' }
 }
-cmake -S $src -B $BuildDirectory -G Ninja '-DCMAKE_BUILD_TYPE=Release' '-DBUILD_TESTING=ON' '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DCMAKE_TOOLCHAIN_FILE=$(Join-Path $VcpkgRoot 'scripts/buildsystems/vcpkg.cmake')"
+$triplets = Join-Path (Split-Path -Parent $PSScriptRoot) 'ci/vcpkg-triplets'
+cmake -S $src -B $BuildDirectory -G Ninja "-DVCPKG_OVERLAY_TRIPLETS=$triplets" '-DCMAKE_BUILD_TYPE=Release' '-DBUILD_TESTING=ON' '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DCMAKE_TOOLCHAIN_FILE=$(Join-Path $VcpkgRoot 'scripts/buildsystems/vcpkg.cmake')"
 if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 cmake --build $BuildDirectory --parallel 8
 if ($LASTEXITCODE -ne 0) { throw 'Application build failed.' }

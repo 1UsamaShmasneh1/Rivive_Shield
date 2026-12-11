@@ -26,3 +26,15 @@ Run from the repository root in PowerShell with Git, Visual Studio x64 tools, an
     ./scripts/rs26-windows-ci.ps1 -VcpkgRoot <matching-vcpkg-checkout> -BuildDirectory <fresh-build-directory> -PythonExecutable <python.exe>
 
 The GitHub-hosted integrated job and Oracle tests have not run.
+
+## Hosted dependency correction
+
+The first integrated Actions job
+[48731818506](https://github.com/1UsamaShmasneh1/Rivive_Shield/actions/runs/48731818506/job/149802713069)
+failed while compiling the WinPcap Debug PDB (MSVC C1090/C2471), before building
+the application or reaching tests. The Release CI script now passes a scoped
+vcpkg overlay triplet that retains the stock x64 Windows dynamic linkage and
+sets VCPKG_BUILD_TYPE=release. The pinned WinPcap MSBuild helper respects this
+setting. No port or project dependency is removed; no workstation presets are
+changed. Use a new build directory for this profile. The corrective hosted
+build and tests must pass before claiming CI acceptance.
