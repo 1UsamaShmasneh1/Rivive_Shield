@@ -1,0 +1,35 @@
+name: Windows x64 booking build and persistence
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main, review/rs26-integrated-booking-ci]
+permissions:
+  contents: read
+concurrency:
+  group: rs26-booking-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check out reviewed vcpkg baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: microsoft/vcpkg
+          ref: 8f363bdc11359ede4bc51e5eb32a2617538049c8
+          path: .ci-vcpkg
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Python for the synthetic runtime smoke
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Build Windows x64, run CTest and exercise BookingBackend
+        shell: pwsh
+        run: |
+          ./scripts/rs26-windows-ci.ps1 -VcpkgRoot (Join-Path $PWD '.ci-vcpkg') -BuildDirectory (Join-Path $env:RUNNER_TEMP 'rivive-rs26-integrated-build')
