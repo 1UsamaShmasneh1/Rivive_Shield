@@ -31,6 +31,12 @@ p3::TargetConfiguration makeTargetConfig() {
     return cfg;
 }
 
+bool sameProcessIdentity(const p3::ProcessIdentity& a, const p3::ProcessIdentity& b) {
+    return a.controllerSessionId == b.controllerSessionId &&
+           a.generation == b.generation && a.processId == b.processId &&
+           a.creationToken == b.creationToken;
+}
+
 enum class FakeStoreOutcome {
     ConfirmedCommit,
     RejectedBeforeCommit,
@@ -64,10 +70,8 @@ enum class DbCheckKind {
 
 struct FakeDbCheckInput {
     DbCheckKind kind = DbCheckKind::Passed;
-    std::string configuredDatabaseKey = "db-bookings-prod";
     std::string checkedDatabaseKey = "db-bookings-prod";
-    std::uint64_t targetGeneration = 7;
-    std::uint64_t checkedGeneration = 7;
+    p3::ProcessIdentity checkedIdentity = makeTarget("sess-p03", 7, 5100, "tok-5100");
     bool writersConfirmedStopped = true;
     p3::UtcTime checkedAt = tMs(0);
 };
@@ -76,6 +80,18 @@ struct FakeDbCheckResult {
     bool eligible = false;
     p3::DatabaseCheck contractCheck{};
     std::string reason{};
+};
+
+struct FakeStartConfirmation {
+    std::string attemptId;
+    bool outcomeConfirmed;
+    p3::ProcessObservation runningObservation;
+};
+
+struct PendingFakeStart {
+    std::string attemptId;
+    p3::ProcessIdentity stoppedIdentity;
+    p3::UtcTime issuedAt;
 };
 
 struct EventLogEntry {
@@ -92,14 +108,25 @@ public:
     explicit P03SequenceRehearsalRunner(const p3::TargetConfiguration& cfg)
         : policy_(cfg) {}
 
-    void resetCallerContainer() {
-        caller_ = CallerReceiptState{};
+    P03SequenceRehearsalRunner(const p3::TargetConfiguration& cfg, DurableSnapshot saved)
+        : policy_(cfg), snapshot_(std::move(saved)) {}
+
+    DurableSnapshot persistedSnapshot() const { return snapshot_; }
+
+    std::optional<p3::DispatchReceipt> receiptForHistory() const {
+        return caller_.currentCycleReceipt;
     }
 
-    void seedHistoricalReceiptOnly(const p3::DispatchReceipt& historical) {
-        historicalReceipts_.push_back(historical);
-        caller_.currentCycleReceipt = historical;
-        caller_.confirmedInCurrentCycle = false;
+    bool considerHistoricalStopReceipt(const p3::DispatchReceipt& historical,
+                                       const std::string& planId,
+                                       std::uint64_t planRevision,
+                                       const std::string& approvalId,
+                                       const LiveObservationState& liveObs,
+                                       p3::UtcTime now,
+                                       std::string& outError) {
+        // A historical receipt never populates the caller's current-cycle authority.
+        return dispatchClaimedStop(historical.attemptId, planId, planRevision, approvalId,
+                                   historical, false, liveObs, now, outError);
     }
 
     bool prepareAttempt(const p3::RepairPlan& plan,
@@ -185,11 +212,21 @@ public:
         caller_.currentCycleReceipt = receipt;
         caller_.confirmedInCurrentCycle = true;
 
-        if (!caller_.confirmedInCurrentCycle || !caller_.currentCycleReceipt.has_value()) {
-            outError = "No confirmed receipt in current cycle.";
-            return false;
-        }
+        return dispatchClaimedStop(attemptId, planId, planRevision, approvalId,
+                                   *caller_.currentCycleReceipt, caller_.confirmedInCurrentCycle,
+                                   liveObs, now, outError);
+    }
 
+private:
+    bool dispatchClaimedStop(const std::string& attemptId,
+                             const std::string& planId,
+                             std::uint64_t planRevision,
+                             const std::string& approvalId,
+                             const p3::DispatchReceipt& receipt,
+                             bool confirmedInCurrentCycle,
+                             const LiveObservationState& liveObs,
+                             p3::UtcTime now,
+                             std::string& outError) {
         rs25::PostClaimRevalidationInput postInput{};
         postInput.record.incident = snapshot_.incident;
         postInput.record.recordVersion = snapshot_.recordVersion;
@@ -200,15 +237,15 @@ public:
         postInput.planId = planId;
         postInput.planRevision = planRevision;
         postInput.approvalId = approvalId;
-        postInput.dispatchReceipt.receipt = *caller_.currentCycleReceipt;
-        postInput.dispatchReceipt.confirmedInCurrentCycle = caller_.confirmedInCurrentCycle;
+        postInput.dispatchReceipt.receipt = receipt;
+        postInput.dispatchReceipt.confirmedInCurrentCycle = confirmedInCurrentCycle;
         postInput.liveObservation.observation = liveObs.observation;
         postInput.liveObservation.fromFreshLiveRead = liveObs.fromFreshLiveRead;
         postInput.now = now;
 
         const auto postReport = rs25::revalidateAfterConfirmedClaim(postInput);
         if (!postReport.valid || !postReport.validatedTarget.has_value()) {
-            outError = postReport.error.has_value() ? "Post-claim revalidation failed."
+            outError = postReport.error.has_value() ? postReport.error->sanitizedMessage
                                                    : "Post-claim revalidation failed.";
             return false;
         }
@@ -225,12 +262,14 @@ public:
         return true;
     }
 
+public:
     bool recordConfirmedStopAndCheckDb(const std::string& stopAttemptId,
                                       bool stopOutcomeConfirmed,
                                       const std::optional<p3::ProcessObservation>& stopObservation,
                                       const FakeDbCheckInput& dbInput,
                                       p3::UtcTime now,
                                       std::string& outError) {
+        dbVerifiedForStart_ = false;
         if (!stopOutcomeConfirmed || !stopObservation.has_value()) {
             outError = "Stop outcome is unconfirmed or lacks stop observation.";
             return false;
@@ -260,7 +299,8 @@ public:
         recordEvent("mark_needs_review_after_stop", stopAttemptId,
                     p3::ActionId::ForceStopOwnedTarget, stopObservation->identity);
 
-        const auto dbRes = evaluateReadOnlyDbCheck(dbInput, plan->expectedProcess.generation, now);
+        const auto dbRes = evaluateReadOnlyDbCheck(dbInput, stopObservation->identity,
+                                                   stopObservation->observedAt, now);
         lastDbResult_ = dbRes;
         recordEvent("read_only_db_check", stopAttemptId,
                     p3::ActionId::ForceStopOwnedTarget, stopObservation->identity);
@@ -286,6 +326,10 @@ public:
                                          std::string& outError) {
         if (!dbVerifiedForStart_ || snapshot_.incident.status != p3::IncidentStatus::NeedsReview) {
             outError = "Start is forbidden without verified DB check and NeedsReview incident state.";
+            return false;
+        }
+        if (!sameProcessIdentity(startPlan.expectedProcess, lastDbResult_.contractCheck.checkedGeneration)) {
+            outError = "Start target does not match the process covered by the DB check.";
             return false;
         }
         if (startPlan.action != p3::ActionId::StartStoppedOwnedTarget) {
@@ -395,9 +439,36 @@ public:
         recordEvent("exec_start_target", startAttemptId, p3::ActionId::StartStoppedOwnedTarget,
                     *postReport.validatedTarget);
 
+        pendingStart_ = PendingFakeStart{startAttemptId, *postReport.validatedTarget, now};
+        return true;
+    }
+
+    bool recordStartConfirmation(const std::optional<FakeStartConfirmation>& confirmation,
+                                 p3::UtcTime now, std::string& outError) {
+        if (!pendingStart_ || snapshot_.incident.status != p3::IncidentStatus::Executing ||
+            !confirmation || !confirmation->outcomeConfirmed) {
+            outError = "Start outcome has not been confirmed.";
+            return false;
+        }
+        const auto& observed = confirmation->runningObservation;
+        const auto& previous = pendingStart_->stoppedIdentity;
+        if (confirmation->attemptId != pendingStart_->attemptId ||
+            observed.state != p3::ProcessState::Running ||
+            observed.identity.controllerSessionId != previous.controllerSessionId ||
+            observed.identity.generation <= previous.generation ||
+            observed.identity.processId == 0 || observed.identity.creationToken.empty() ||
+            observed.identity.creationToken == previous.creationToken ||
+            observed.observedAt < pendingStart_->issuedAt || observed.observedAt > now) {
+            outError = "Start confirmation does not match the pending start and a new live generation.";
+            return false;
+        }
+
+        recordEvent("confirm_start_target", confirmation->attemptId,
+                    p3::ActionId::StartStoppedOwnedTarget, observed.identity);
         snapshot_.incident.status = p3::IncidentStatus::Verifying;
-        recordEvent("mark_verifying_after_start", startAttemptId,
-                    p3::ActionId::StartStoppedOwnedTarget, *postReport.validatedTarget);
+        recordEvent("mark_verifying_after_start", confirmation->attemptId,
+                    p3::ActionId::StartStoppedOwnedTarget, observed.identity);
+        pendingStart_.reset();
         return true;
     }
 
@@ -409,11 +480,13 @@ public:
 
 private:
     static FakeDbCheckResult evaluateReadOnlyDbCheck(const FakeDbCheckInput& in,
-                                                     std::uint64_t expectedGeneration,
+                                                     const p3::ProcessIdentity& stoppedIdentity,
+                                                     p3::UtcTime stopConfirmedAt,
                                                      p3::UtcTime now) {
         FakeDbCheckResult out{};
-        out.contractCheck.configuredDatabaseKey = in.configuredDatabaseKey;
-        out.contractCheck.checkedGeneration = makeTarget("db-check", in.checkedGeneration, 5100, "tok-db-check");
+        const std::string configuredDatabaseKey = "db-bookings-prod";
+        out.contractCheck.configuredDatabaseKey = configuredDatabaseKey;
+        out.contractCheck.checkedGeneration = in.checkedIdentity;
         out.contractCheck.writersConfirmedStopped = in.writersConfirmedStopped;
         out.contractCheck.checkedAt = in.checkedAt;
         out.contractCheck.sanitizedDetail = "rehearsal-read-only-check";
@@ -439,20 +512,20 @@ private:
 
         out.contractCheck.integrity = p3::CheckOutcome::Passed;
         out.contractCheck.foreignKeys = p3::CheckOutcome::Passed;
-        if (in.checkedDatabaseKey != in.configuredDatabaseKey) {
+        if (in.checkedDatabaseKey != configuredDatabaseKey) {
             out.reason = "Database key mismatch.";
             return out;
         }
-        if (in.checkedGeneration != expectedGeneration || in.targetGeneration != expectedGeneration) {
-            out.reason = "Checked or target generation mismatch.";
+        if (!sameProcessIdentity(in.checkedIdentity, stoppedIdentity)) {
+            out.reason = "DB check process identity mismatch.";
             return out;
         }
         if (!in.writersConfirmedStopped) {
             out.reason = "Writers not confirmed stopped.";
             return out;
         }
-        if (in.checkedAt > now) {
-            out.reason = "Database check timestamp in the future.";
+        if (in.checkedAt < stopConfirmedAt || in.checkedAt > now) {
+            out.reason = "DB check timestamp outside the confirmed-stop interval.";
             return out;
         }
 
@@ -500,7 +573,7 @@ private:
     p3::PlanPolicy policy_;
     DurableSnapshot snapshot_{};
     CallerReceiptState caller_{};
-    std::vector<p3::DispatchReceipt> historicalReceipts_{};
+    std::optional<PendingFakeStart> pendingStart_{};
     std::vector<std::string> dispatchedAttemptIds_{};
     std::uint64_t stopExecutions_ = 0;
     std::uint64_t startExecutions_ = 0;
@@ -628,13 +701,47 @@ int main() {
                       << " status=" << static_cast<int>(run.incidentStatus())
                       << " dbOk=" << dbStepOk << "\n";
         }
+        check("P03-01: start dispatch alone stays Executing",
+              startedOk && run.startExecutions() == 1 &&
+              run.incidentStatus() == p3::IncidentStatus::Executing);
+        p3::ProcessObservation startedObservation{};
+        startedObservation.identity = makeTarget("sess-p03", 8, 5101, "tok-5101");
+        startedObservation.state = p3::ProcessState::Running;
+        startedObservation.observedAt = tMs(36000);
+        const FakeStartConfirmation matching{"att-start-1", true, startedObservation};
+        const auto expectNoVerification = [&](const std::optional<FakeStartConfirmation>& result,
+                                              const char* reason) {
+            const auto eventsBefore = run.eventLog().size();
+            eRun.clear();
+            return startedOk && !run.recordStartConfirmation(result, tMs(37000), eRun) &&
+                   eRun == reason && run.incidentStatus() == p3::IncidentStatus::Executing &&
+                   run.startExecutions() == 1 && run.eventLog().size() == eventsBefore;
+        };
+        check("P03-01: absent confirmation does not reach Verifying",
+              expectNoVerification(std::nullopt, "Start outcome has not been confirmed."));
+        auto unknown = matching;
+        unknown.outcomeConfirmed = false;
+        check("P03-01: unknown outcome does not reach Verifying",
+              expectNoVerification(unknown, "Start outcome has not been confirmed."));
+        auto wrongAttempt = matching;
+        wrongAttempt.attemptId = "other-attempt";
+        check("P03-01: mismatched confirmation does not reach Verifying",
+              expectNoVerification(wrongAttempt,
+                  "Start confirmation does not match the pending start and a new live generation."));
+        auto wrongIdentity = matching;
+        wrongIdentity.runningObservation.identity.controllerSessionId = "other-session";
+        check("P03-01: mismatched process does not reach Verifying",
+              expectNoVerification(wrongIdentity,
+                  "Start confirmation does not match the pending start and a new live generation."));
+        const bool confirmed = startedOk && run.recordStartConfirmation(matching, tMs(37000), eRun);
+
         const auto& ev = run.eventLog();
-        check("P03-01: full positive path reaches Verifying with one stop and one start",
-              startedOk && run.stopExecutions() == 1 && run.startExecutions() == 1 &&
+        check("P03-01: matching confirmation reaches Verifying with one stop and one start",
+              confirmed && run.stopExecutions() == 1 && run.startExecutions() == 1 &&
               run.incidentStatus() == p3::IncidentStatus::Verifying);
 
         const bool orderOk =
-            ev.size() == 8 &&
+            ev.size() == 9 &&
             ev[0].step == "prepare_stop_attempt" &&
             ev[1].step == "claim_stop_attempt" &&
             ev[2].step == "exec_force_stop" &&
@@ -642,7 +749,8 @@ int main() {
             ev[4].step == "read_only_db_check" &&
             ev[5].step == "prepare_start_attempt" &&
             ev[6].step == "exec_start_target" &&
-            ev[7].step == "mark_verifying_after_start";
+            ev[7].step == "confirm_start_target" &&
+            ev[8].step == "mark_verifying_after_start";
         check("P03-01: explicit event ordering and single execution per attempt", orderOk);
     }
 
@@ -689,7 +797,7 @@ int main() {
               !ok && runner.stopExecutions() == 0 && runner.startExecutions() == 0);
     }
 
-    // P03-04: Retry in same cycle and after rebuilding caller container with historical receipt only
+    // P03-04: Same-cycle retry and separate restart rehearsal with persisted state only
     {
         BaseFixture fx;
         P03SequenceRehearsalRunner runner(makeTargetConfig());
@@ -709,20 +817,26 @@ int main() {
             "att-stop-1", fx.stopPlan.id, fx.stopPlan.revision, fx.stopApproval.id,
             FakeStoreOutcome::ConfirmedCommit, 11, tMs(17000), liveObs, tMs(20000), err);
 
-        runner.resetCallerContainer();
-        p3::DispatchReceipt hist{};
-        hist.attemptId = "att-stop-2";
-        hist.incidentId = fx.stopIncident.id;
-        hist.recordVersion = 11;
-        hist.claimedAt = tMs(17000);
-        runner.seedHistoricalReceiptOnly(hist);
+        check("P03-04a: no second execution in the same cycle",
+              first && !duplicateAttempt && runner.stopExecutions() == 1);
 
-        const bool histOnlyClaim = runner.claimAndDispatchStop(
-            "att-stop-2", fx.stopPlan.id, fx.stopPlan.revision, fx.stopApproval.id,
-            FakeStoreOutcome::ConfirmedCommit, 12, tMs(19000), liveObs, tMs(21000), err);
+        const auto history = runner.receiptForHistory();
+        const auto saved = runner.persistedSnapshot();
+        P03SequenceRehearsalRunner reopened(makeTargetConfig(), saved);
+        auto afterRestart = liveObs;
+        afterRestart.observation.observedAt = tMs(20500);
+        err.clear();
+        const bool replayed = history && reopened.considerHistoricalStopReceipt(
+            *history, fx.stopPlan.id, fx.stopPlan.revision, fx.stopApproval.id,
+            afterRestart, tMs(21000), err);
 
-        check("P03-04: no second execution for same attempt and historical receipt alone grants no claim",
-              first && !duplicateAttempt && !histOnlyClaim && runner.stopExecutions() == 1);
+        check("P03-04b: a matching historical receipt alone has no current-cycle authority",
+              first && history && !replayed &&
+              err == "Dispatch receipt is not confirmed in the current execution cycle." &&
+              !reopened.receiptForHistory() && reopened.stopExecutions() == 0 &&
+              reopened.startExecutions() == 0 && reopened.eventLog().empty() &&
+              reopened.incidentStatus() == p3::IncidentStatus::Executing &&
+              reopened.persistedSnapshot().recordVersion == saved.recordVersion);
     }
 
     // P03-05a: Confirmed receipt, but identity changed
@@ -828,22 +942,27 @@ int main() {
         liveStopObs.observation.observedAt = tMs(18000);
         liveStopObs.fromFreshLiveRead = true;
 
-        const auto runDbVariant = [&](const FakeDbCheckInput& dbIn) {
+        const auto runDbVariant = [&](const FakeDbCheckInput& dbIn, const char* reason) {
             BaseFixture fx;
             P03SequenceRehearsalRunner r(makeTargetConfig());
             std::string e;
-            r.prepareAttempt(fx.stopPlan, fx.stopApproval, fx.stopIncident, fx.runningObs,
-                             "att-stop-1", tMs(14000), tMs(16000), e);
-            r.claimAndDispatchStop("att-stop-1", fx.stopPlan.id, fx.stopPlan.revision,
+            const bool prepared = r.prepareAttempt(
+                fx.stopPlan, fx.stopApproval, fx.stopIncident, fx.runningObs,
+                "att-stop-1", tMs(14000), tMs(16000), e);
+            const bool stopped = prepared && r.claimAndDispatchStop("att-stop-1", fx.stopPlan.id, fx.stopPlan.revision,
                                    fx.stopApproval.id, FakeStoreOutcome::ConfirmedCommit,
                                    11, tMs(17000), liveStopObs, tMs(20000), e);
-            const bool dbOk = r.recordConfirmedStopAndCheckDb("att-stop-1", true, exitedObs,
-                                                              dbIn, tMs(25000), e);
+            const bool dbOk = stopped && r.recordConfirmedStopAndCheckDb(
+                "att-stop-1", true, exitedObs, dbIn, tMs(25000), e);
+            const bool expectedDbDenial = !dbOk && e == reason;
+            LiveObservationState validStartObs{exitedObs, true};
+            validStartObs.observation.observedAt = tMs(34000);
             const bool startOk = r.prepareAndRunStartAfterDbCheck(
                 fx.makeValidStartPlan(), fx.makeValidStartApproval(),
                 "att-start-1", tMs(32000), FakeStoreOutcome::ConfirmedCommit,
-                true, 12, tMs(33000), liveStopObs, tMs(35000), e);
-            return !dbOk && !startOk && !r.dbVerifiedForStart() &&
+                true, 12, tMs(33000), validStartObs, tMs(35000), e);
+            return stopped && expectedDbDenial && !startOk && !r.dbVerifiedForStart() &&
+                   e == "Start is forbidden without verified DB check and NeedsReview incident state." &&
                    r.incidentStatus() == p3::IncidentStatus::NeedsReview &&
                    r.startExecutions() == 0;
         };
@@ -851,35 +970,58 @@ int main() {
         FakeDbCheckInput vFailed{};
         vFailed.kind = DbCheckKind::Failed;
         vFailed.checkedAt = tMs(24000);
-        check("P03-07a: DB Failed stays NeedsReview with zero start executions", runDbVariant(vFailed));
+        check("P03-07a: DB Failed stays NeedsReview with zero start executions", runDbVariant(vFailed, "Database check Failed."));
 
         FakeDbCheckInput vInconclusive{};
         vInconclusive.kind = DbCheckKind::Inconclusive;
         vInconclusive.checkedAt = tMs(24000);
-        check("P03-07b: DB Inconclusive stays NeedsReview with zero start executions", runDbVariant(vInconclusive));
+        check("P03-07b: DB Inconclusive stays NeedsReview with zero start executions", runDbVariant(vInconclusive, "Database check Inconclusive."));
 
         FakeDbCheckInput vNotRun{};
         vNotRun.kind = DbCheckKind::NotRun;
         vNotRun.checkedAt = tMs(24000);
-        check("P03-07c: DB NotRun stays NeedsReview with zero start executions", runDbVariant(vNotRun));
+        check("P03-07c: DB NotRun stays NeedsReview with zero start executions", runDbVariant(vNotRun, "Database check NotRun."));
 
         FakeDbCheckInput vWritersActive{};
         vWritersActive.kind = DbCheckKind::Passed;
         vWritersActive.writersConfirmedStopped = false;
         vWritersActive.checkedAt = tMs(24000);
-        check("P03-07d: unconfirmed writers stay NeedsReview with zero start executions", runDbVariant(vWritersActive));
+        check("P03-07d: unconfirmed writers stay NeedsReview with zero start executions", runDbVariant(vWritersActive, "Writers not confirmed stopped."));
 
         FakeDbCheckInput vKeyMismatch{};
         vKeyMismatch.kind = DbCheckKind::Passed;
         vKeyMismatch.checkedDatabaseKey = "db-other";
         vKeyMismatch.checkedAt = tMs(24000);
-        check("P03-07e: DB key mismatch stays NeedsReview with zero start executions", runDbVariant(vKeyMismatch));
+        check("P03-07e: DB key mismatch stays NeedsReview with zero start executions", runDbVariant(vKeyMismatch, "Database key mismatch."));
 
         FakeDbCheckInput vGenMismatch{};
         vGenMismatch.kind = DbCheckKind::Passed;
-        vGenMismatch.checkedGeneration = 99;
+        vGenMismatch.checkedIdentity.generation = 99;
         vGenMismatch.checkedAt = tMs(24000);
-        check("P03-07f: checkedGeneration mismatch stays NeedsReview with zero start executions", runDbVariant(vGenMismatch));
+        check("P03-07f: checkedGeneration mismatch stays NeedsReview with zero start executions", runDbVariant(vGenMismatch, "DB check process identity mismatch."));
+
+        FakeDbCheckInput valid{};
+        valid.checkedAt = tMs(24000);
+        auto wrongSession = valid;
+        wrongSession.checkedIdentity.controllerSessionId = "other-session";
+        check("P03-07g: same generation but wrong session prevents start",
+              runDbVariant(wrongSession, "DB check process identity mismatch."));
+        auto wrongToken = valid;
+        wrongToken.checkedIdentity.creationToken = "other-token";
+        check("P03-07h: same generation but wrong creation token prevents start",
+              runDbVariant(wrongToken, "DB check process identity mismatch."));
+        auto wrongPid = valid;
+        wrongPid.checkedIdentity.processId = 5102;
+        check("P03-07i: same generation but wrong PID prevents start",
+              runDbVariant(wrongPid, "DB check process identity mismatch."));
+        auto tooEarly = valid;
+        tooEarly.checkedAt = tMs(21999);
+        check("P03-07j: audit predating the confirmed exit prevents start",
+              runDbVariant(tooEarly, "DB check timestamp outside the confirmed-stop interval."));
+        auto tooLate = valid;
+        tooLate.checkedAt = tMs(25001);
+        check("P03-07k: future audit prevents start",
+              runDbVariant(tooLate, "DB check timestamp outside the confirmed-stop interval."));
     }
 
     // P03-08: DB check passes, but missing start approval, reusing stop approval, or unconfirmed start claim
