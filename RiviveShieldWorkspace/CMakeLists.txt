@@ -24,3 +24,8 @@ if(RIVIVE_BUILD_APP)
 endif()
 
 add_subdirectory("Diagnosis")
+
+option(RIVIVE_BUILD_RS15_TESTS "Build the isolated Windows x64 ownership and dispatch checks" OFF)
+if(RIVIVE_BUILD_RS15_TESTS)
+  add_subdirectory("RS15Tests")
+endif()
