@@ -63,9 +63,29 @@ int wmain(int argc, wchar_t* argv[])
         "booking.db-journal"
     };
 
+    const bool ownedProcessExit =
+        argc == 3 && std::wstring_view(argv[2]) == L"--owned-process-exit";
+    enum class ExitVerdict { NotRun, Pass, Fail, Inconclusive };
+    ExitVerdict exitVerdict = ExitVerdict::NotRun;
+    bool exitAttempted = false;
+    bool confirmationAttempted = false;
+    bool processIdentityConfirmed = false;
+    constexpr DWORD testExitCode = 77;
+    static_assert(testExitCode != 99 && testExitCode != STILL_ACTIVE,
+                  "Use a distinct test exit code");
+    const auto verdictName = [](ExitVerdict v) {
+        switch (v) {
+        case ExitVerdict::Pass: return "PASS";
+        case ExitVerdict::Fail: return "FAIL";
+        case ExitVerdict::Inconclusive: return "INCONCLUSIVE";
+        default: return "NOT RUN";
+        }
+    };
+
     try {
-        if (argc != 2) {
-            std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe>\n";
+        if (argc != 2 && !ownedProcessExit) {
+            std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe> "
+                         "[--owned-process-exit]\n";
             return 2;
         }
 
@@ -685,9 +705,102 @@ int wmain(int argc, wchar_t* argv[])
             bookingsReply.reason = "first request did not complete reliably";
         }
 
-        aliveBeforeCleanup = WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT;
-        std::cout << "Owned child alive before cleanup: "
-                  << (aliveBeforeCleanup ? "PASS" : "FAIL") << '\n';
+        const DWORD preCleanupState = WaitForSingleObject(child.hProcess, 0);
+        aliveBeforeCleanup = preCleanupState == WAIT_TIMEOUT;
+        std::cout << (ownedProcessExit ? "Owned child alive before intentional exit: " :
+                                        "Owned child alive before cleanup: ")
+                  << (aliveBeforeCleanup ? "PASS" :
+                      (ownedProcessExit && preCleanupState != WAIT_OBJECT_0 ?
+                          "INCONCLUSIVE" : "FAIL")) << '\n';
+        if (ownedProcessExit && preCleanupState == WAIT_OBJECT_0) {
+            exitVerdict = ExitVerdict::Fail;
+        } else if (ownedProcessExit && preCleanupState != WAIT_TIMEOUT) {
+            exitVerdict = ExitVerdict::Inconclusive;
+        }
+
+        if (ownedProcessExit) {
+            // Only the original CreateProcessW handle may be used for injection.
+            // Healthy's cleanup path remains separate and uses exit code 99.
+            const bool httpPassed = readinessConfirmed &&
+                roomsReply.complete && roomsReply.trusted && roomsReply.passed &&
+                bookingsReply.complete && bookingsReply.trusted && bookingsReply.passed &&
+                socketCleanupOk;
+            if (!httpPassed || !aliveBeforeCleanup) {
+                std::cerr << "Intentional exit skipped: prerequisites not satisfied\n";
+            } else {
+                BOOL inJob = FALSE;
+                const DWORD handlePid = GetProcessId(child.hProcess);
+                if (handlePid == 0 || handlePid != child.dwProcessId ||
+                    job == nullptr ||
+                    !IsProcessInJob(child.hProcess, job, &inJob) || !inJob ||
+                    !ownsListener()) {
+                    exitVerdict = ExitVerdict::Inconclusive;
+                    std::cerr << "Pre-exit identity: INCONCLUSIVE\n";
+                } else {
+                    processIdentityConfirmed = true;
+                    std::cout << "Pre-exit identity: PASS; original handle PID="
+                              << handlePid << "; Job Object membership=PASS\n";
+
+                    // A signaled handle before injection is an early exit, not success.
+                    const DWORD beforeExit = WaitForSingleObject(child.hProcess, 0);
+                    if (beforeExit == WAIT_OBJECT_0) {
+                        exitVerdict = ExitVerdict::Fail;
+                        std::cerr << "Owned child exited before injection: FAIL\n";
+                    } else if (beforeExit != WAIT_TIMEOUT) {
+                        exitVerdict = ExitVerdict::Inconclusive;
+                        std::cerr << "Pre-exit wait: INCONCLUSIVE; result="
+                                  << beforeExit << '\n';
+                    } else {
+                        exitAttempted = true;
+                        std::cout << "Intentional exit requested; expected_exit_code="
+                                  << testExitCode << '\n';
+                        const auto exitStart = Clock::now();
+                        if (!TerminateProcess(child.hProcess, testExitCode)) {
+                            const DWORD error = GetLastError();
+                            const DWORD observed = WaitForSingleObject(child.hProcess, 0);
+                            exitVerdict = observed == WAIT_OBJECT_0 ?
+                                ExitVerdict::Fail : ExitVerdict::Inconclusive;
+                            std::cerr << "Intentional exit request: " << verdictName(exitVerdict)
+                                      << "; win32_error=" << error
+                                      << "; subsequent_wait=" << observed << '\n';
+                        } else {
+                            std::cout << "Intentional exit request: PASS\n";
+                            confirmationAttempted = true;
+                            constexpr DWORD exitWaitMs = 5000;
+                            const DWORD waitResult = WaitForSingleObject(child.hProcess, exitWaitMs);
+                            const DWORD waitError = waitResult == WAIT_FAILED ? GetLastError() : 0;
+                            const auto observedAt = Clock::now();
+                            const double elapsedMs = std::chrono::duration<double, std::milli>(
+                                observedAt - exitStart).count();
+                            std::cout << "Exit confirmation wait result=" << waitResult
+                                      << " (" << (waitResult == WAIT_OBJECT_0 ? "WAIT_OBJECT_0" :
+                                          waitResult == WAIT_TIMEOUT ? "WAIT_TIMEOUT" :
+                                          waitResult == WAIT_FAILED ? "WAIT_FAILED" : "UNEXPECTED") << ")"
+                                      << "; timeout_ms=" << exitWaitMs
+                                      << "; elapsed_ms=" << elapsedMs << '\n';
+                            if (waitResult != WAIT_OBJECT_0) {
+                                exitVerdict = ExitVerdict::Inconclusive;
+                                std::cerr << "Intentional exit confirmation: INCONCLUSIVE; win32_error="
+                                          << waitError << '\n';
+                            } else {
+                                DWORD actualExitCode = 0;
+                                if (!GetExitCodeProcess(child.hProcess, &actualExitCode)) {
+                                    const DWORD error = GetLastError();
+                                    exitVerdict = ExitVerdict::Inconclusive;
+                                    std::cerr << "GetExitCodeProcess: INCONCLUSIVE; win32_error="
+                                              << error << '\n';
+                                } else {
+                                    std::cout << "Intentional exit code: " << actualExitCode
+                                              << "; expected=" << testExitCode << '\n';
+                                    exitVerdict = actualExitCode == testExitCode ?
+                                        ExitVerdict::Pass : ExitVerdict::Fail;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
     } catch (const std::exception& error) {
         std::cerr << "RS09 error: " << error.what() << '\n';
@@ -698,9 +811,39 @@ int wmain(int argc, wchar_t* argv[])
         std::cerr << "READY_INCONCLUSIVE\n";
     }
 
-    const auto report = [](const char* route, const RequestResult& r) {
+    if (ownedProcessExit) {
+        // Check for a premature exit even if setup or HTTP threw an exception.
+        // Never use the cleanup wait to promote this scenario to PASS.
+        if (!exitAttempted && child.hProcess != nullptr) {
+            const DWORD state = WaitForSingleObject(child.hProcess, 0);
+            if (state == WAIT_OBJECT_0) {
+                exitVerdict = ExitVerdict::Fail;
+                DWORD earlyCode = 0;
+                std::cerr << "Early owned child exit: FAIL";
+                if (GetExitCodeProcess(child.hProcess, &earlyCode)) {
+                    std::cerr << "; exit_code=" << earlyCode;
+                }
+                std::cerr << '\n';
+            } else if (state != WAIT_TIMEOUT && exitVerdict != ExitVerdict::Fail) {
+                exitVerdict = ExitVerdict::Inconclusive;
+                std::cerr << "Pre-cleanup process state: INCONCLUSIVE\n";
+            }
+        }
+        if (!exitAttempted) std::cout << "Intentional exit request: NOT RUN\n";
+        if (!confirmationAttempted) {
+            std::cout << "Intentional exit confirmation wait: NOT RUN\n";
+        }
+        if (!processIdentityConfirmed) {
+            std::cout << "Pre-exit identity not confirmed\n";
+        }
+        std::cout << "Intentional exit evidence before cleanup: "
+                  << verdictName(exitVerdict) << '\n';
+    }
+
+    const auto report = [ownedProcessExit](const char* route, const RequestResult& r) {
         const char* verdict = !r.sent ? "NOT RUN" :
-            (!r.complete || !r.trusted ? "Unknown" : (r.passed ? "PASS" : "FAIL"));
+            (!r.complete || !r.trusted ? (ownedProcessExit ? "INCONCLUSIVE" : "Unknown") :
+                                         (r.passed ? "PASS" : "FAIL"));
         std::cout << "GET " << route << ": " << verdict
                   << " (" << r.reason << ")";
         if (r.sent) {
@@ -773,6 +916,10 @@ int wmain(int argc, wchar_t* argv[])
 
     if (!processExited) {
         std::cerr << "Database retained: process exit uncertain\n";
+        if (ownedProcessExit) {
+            std::cerr << "RS09 Owned Fixture Process Exit: "
+                      << (exitVerdict == ExitVerdict::Fail ? "FAIL" : "INCONCLUSIVE") << '\n';
+        }
         return 1;
     }
 
@@ -810,6 +957,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!cleanupOk) {
             std::cerr << "Database file cleanup: FAIL\n";
+            if (ownedProcessExit) std::cerr << "RS09 Owned Fixture Process Exit: FAIL\n";
             return 1;
         }
 
@@ -821,6 +969,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!fs::remove(root, ec) || ec) {
             std::cerr << "Temporary directory cleanup: FAIL\n";
+            if (ownedProcessExit) std::cerr << "RS09 Owned Fixture Process Exit: FAIL\n";
             return 1;
         }
 
@@ -828,16 +977,36 @@ int wmain(int argc, wchar_t* argv[])
 
         if (ec || remains) {
             std::cerr << "Directory removal verification: FAIL\n";
+            if (ownedProcessExit) std::cerr << "RS09 Owned Fixture Process Exit: FAIL\n";
             return 1;
         }
 
         std::cout << "Temporary directory cleanup: PASS\n";
     }
 
-    if (readinessConfirmed && roomsReply.complete && roomsReply.trusted && roomsReply.passed &&
+    const bool healthyChecksPassed =
+        readinessConfirmed && roomsReply.complete && roomsReply.trusted && roomsReply.passed &&
         bookingsReply.complete && bookingsReply.trusted && bookingsReply.passed &&
         aliveBeforeCleanup && processCleanupOk && socketCleanupOk &&
-        processExited && ownsDirectory && ownsDatabaseFiles) {
+        processExited && ownsDirectory && ownsDatabaseFiles;
+
+    if (ownedProcessExit) {
+        const bool knownHttpFailure =
+            (roomsReply.complete && roomsReply.trusted && !roomsReply.passed) ||
+            (bookingsReply.complete && bookingsReply.trusted && !bookingsReply.passed);
+        if (healthyChecksPassed && processIdentityConfirmed &&
+            exitVerdict == ExitVerdict::Pass) {
+            std::cout << "RS09 Owned Fixture Process Exit: PASS\n";
+            return 0;
+        }
+        const bool failed = exitVerdict == ExitVerdict::Fail || knownHttpFailure ||
+            (exitVerdict == ExitVerdict::Pass && (!processCleanupOk || !socketCleanupOk));
+        std::cerr << "RS09 Owned Fixture Process Exit: "
+                  << (failed ? "FAIL" : "INCONCLUSIVE") << '\n';
+        return 1;
+    }
+
+    if (healthyChecksPassed) {
         std::cout << "RS09 Healthy fixture: PASS\n";
         return 0;
     }

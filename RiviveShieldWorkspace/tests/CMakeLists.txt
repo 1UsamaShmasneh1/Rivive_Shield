@@ -70,4 +70,14 @@ if(WIN32)
     )
 
     set_tests_properties(RS09_healthy PROPERTIES TIMEOUT 60)
+
+    # RS-09 Item 2 - Owned Fixture Process Exit
+    add_test(
+        NAME RS09_owned_process_exit
+        COMMAND rs09_healthy_fixture
+            $<TARGET_FILE:BookingBackend>
+            --owned-process-exit
+    )
+
+    set_tests_properties(RS09_owned_process_exit PROPERTIES TIMEOUT 60)
 endif()
