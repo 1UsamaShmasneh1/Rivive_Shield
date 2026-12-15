@@ -37,3 +37,37 @@ foreach(test_case IN LISTS RS24_BOOKING_TEST_CASES)
 	add_test(NAME "RS24_${test_case}" COMMAND rs24_booking_tests --case "${test_case}")
 	set_tests_properties("RS24_${test_case}" PROPERTIES TIMEOUT 30)
 endforeach()
+
+# RS-09 Item 1 - Healthy Booking Fixture
+if(WIN32)
+    add_executable(rs09_healthy_fixture
+        "RS09HealthyFixture.cpp"
+        "../BookingBackend/SqliteBookingRepository.cpp"
+    )
+
+    target_include_directories(rs09_healthy_fixture PRIVATE
+        "${PROJECT_SOURCE_DIR}/../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts"
+        "${PROJECT_SOURCE_DIR}"
+        "${PROJECT_BINARY_DIR}/generated"
+    )
+
+      find_package(nlohmann_json CONFIG REQUIRED)
+
+    target_link_libraries(rs09_healthy_fixture PRIVATE
+        rivive_sqlite
+        ws2_32
+        iphlpapi
+        nlohmann_json::nlohmann_json
+    )
+
+    target_compile_features(rs09_healthy_fixture PRIVATE cxx_std_17)
+
+    add_dependencies(rs09_healthy_fixture BookingBackend)
+
+    add_test(
+        NAME RS09_healthy
+        COMMAND rs09_healthy_fixture $<TARGET_FILE:BookingBackend>
+    )
+
+    set_tests_properties(RS09_healthy PROPERTIES TIMEOUT 60)
+endif()

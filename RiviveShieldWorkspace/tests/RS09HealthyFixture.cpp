@@ -1,0 +1,846 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <Windows.h>
+#include <iphlpapi.h>
+#include "p3_draft.hpp"
+#include <sqlite3.h>
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <iostream>
+#include <exception>
+#include <chrono>
+#include <string>
+#include <stdexcept>
+#include <system_error>
+#include <memory>
+#include <vector>
+#include <cstddef>
+#include <cstring>
+#include <string_view>
+#include <optional>
+#include <algorithm>
+
+namespace fs = std::filesystem;
+using namespace rivive::p3_draft;
+using namespace std::chrono_literals;
+
+int wmain(int argc, wchar_t* argv[])
+{
+    static_assert(sizeof(void*) == 8, "RS09 requires x64");
+
+    fs::path root;
+    bool ownsDirectory = false;
+    bool ownsDatabaseFiles = false;
+    PROCESS_INFORMATION child{};
+    HANDLE job = nullptr;
+    bool processCleanupOk = true;
+    bool readinessConfirmed = false;
+    bool winsockStarted = false;
+    bool socketCleanupOk = true;
+    bool aliveBeforeCleanup = false;
+    struct RequestResult {
+        bool sent = false;
+        bool complete = false;
+        bool trusted = false;
+        bool jsonMatches = false;
+        bool passed = false;
+        int status = 0;
+        std::size_t bytes = 0;
+        double elapsedMs = 0;
+        std::string reason = "readiness not confirmed";
+    };
+    RequestResult roomsReply, bookingsReply;
+
+    const char* databaseFiles[] = {
+        "booking.db",
+        "booking.db-wal",
+        "booking.db-shm",
+        "booking.db-journal"
+    };
+
+    try {
+        if (argc != 2) {
+            std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe>\n";
+            return 2;
+        }
+
+        const fs::path backendPath(argv[1]);
+
+        if (!backendPath.is_absolute() ||
+            !fs::is_regular_file(backendPath)) {
+            std::cerr << "Invalid BookingBackend executable path\n";
+            return 2;
+        }
+
+        std::cout << "Backend path validation: PASS\n";
+
+        const auto unique =
+            std::chrono::steady_clock::now()
+                .time_since_epoch().count();
+
+        root = fs::absolute(fs::temp_directory_path()) /
+            ("rs09-healthy-" + std::to_string(unique));
+
+        if (!fs::create_directory(root)) {
+            throw std::runtime_error(
+                "Cannot create unique temporary directory");
+        }
+
+        ownsDirectory = true;
+
+        std::cout << "Temporary directory creation: PASS\n";
+
+        for (const auto* name : databaseFiles) {
+            if (fs::exists(fs::symlink_status(root / name))) {
+                throw std::runtime_error(
+                    "Unexpected existing database file");
+            }
+        }
+
+        const fs::path databasePath = root / "booking.db";
+        const std::string path = databasePath.u8string();
+
+        ownsDatabaseFiles = true;
+
+        {
+            SqliteBookingRepository store({
+                path,
+                2000ms,
+                SqliteOpenMode::InitializeNew
+            });
+
+            std::cout << "Database initialization: PASS\n";
+
+            {
+                sqlite3* raw = nullptr;
+
+                const int rc = sqlite3_open_v2(
+                    path.c_str(),
+                    &raw,
+                    SQLITE_OPEN_READWRITE,
+                    nullptr
+                );
+
+                std::unique_ptr<sqlite3, decltype(&sqlite3_close)>
+                    seed(raw, sqlite3_close);
+
+                if (rc != SQLITE_OK) {
+                    throw std::runtime_error(
+                        "Cannot open temporary database");
+                }
+
+                if (sqlite3_exec(
+                    seed.get(),
+                    "INSERT INTO rooms(id,name) "
+                    "VALUES('room-01','Room 1');",
+                    nullptr, nullptr, nullptr
+                ) != SQLITE_OK) {
+                    throw std::runtime_error("Room seed failed");
+                }
+
+                if (sqlite3_close(seed.get()) != SQLITE_OK) {
+                    throw std::runtime_error(
+                        "Seed connection close failed");
+                }
+
+                seed.release();
+            }
+
+            const auto roomsResult = store.listRooms();
+
+            const auto* rooms =
+                std::get_if<std::vector<Room>>(&roomsResult);
+
+            if (!rooms || rooms->size() != 1 ||
+                rooms->front().id != "room-01" ||
+                rooms->front().name != "Room 1") {
+                throw std::runtime_error("Room verification failed");
+            }
+
+            std::cout << "Initial room count: 1 - PASS\n";
+
+            const auto snapshotResult = store.snapshot();
+
+            const auto* snapshot =
+                std::get_if<BookingSnapshot>(&snapshotResult);
+
+            if (!snapshot || !snapshot->bookings.empty()) {
+                throw std::runtime_error(
+                    "Booking verification failed");
+            }
+
+            std::cout << "Initial booking count: 0 - PASS\n";
+        }
+
+        std::cout << "Database initialization scope completed\n";
+        WSADATA wsaData{};
+
+        if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
+            throw std::runtime_error("Winsock initialization failed");
+        }
+
+        winsockStarted = true;
+        SOCKET probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
+        if (probe == INVALID_SOCKET) {
+            throw std::runtime_error("Cannot create TCP socket");
+        }
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+
+        int addressLength = sizeof(address);
+
+        const bool selected =
+            bind(probe,
+                 reinterpret_cast<sockaddr*>(&address),
+                 sizeof(address)) == 0 &&
+            getsockname(probe,
+                        reinterpret_cast<sockaddr*>(&address),
+                        &addressLength) == 0;
+
+        const auto port = ntohs(address.sin_port);
+
+        const int closeResult = closesocket(probe);
+        if (closeResult != 0) socketCleanupOk = false;
+
+        if (!selected || port == 0 || closeResult != 0) {
+            throw std::runtime_error("TCP port selection failed");
+        }
+
+        std::cout << "Selected loopback port: " << port << '\n';
+        std::cout << "TCP port selection: PASS\n";
+        job = CreateJobObjectW(nullptr, nullptr);
+
+        if (job == nullptr) {
+            throw std::runtime_error("Cannot create Job Object");
+        }
+
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        if (!SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &limits,
+                sizeof(limits))) {
+            throw std::runtime_error("Cannot configure Job Object");
+        }
+
+        std::wstring command =
+            L"\"" + backendPath.wstring() + L"\" \"" +
+            databasePath.wstring() + L"\" " +
+            std::to_wstring(port);
+
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+
+        if (!CreateProcessW(
+                backendPath.c_str(),
+                command.data(),
+                nullptr,
+                nullptr,
+                FALSE,
+                CREATE_SUSPENDED,
+                nullptr,
+                nullptr,
+                &startup,
+                &child)) {
+            throw std::runtime_error("Cannot start BookingBackend");
+        }
+
+        if (!AssignProcessToJobObject(job, child.hProcess)) {
+            throw std::runtime_error("Cannot assign child to Job Object");
+        }
+
+        if (ResumeThread(child.hThread) == static_cast<DWORD>(-1)) {
+            throw std::runtime_error("Cannot resume child process");
+        }
+
+        std::cout << "Owned child PID: "
+                  << child.dwProcessId << '\n';
+
+        std::cout << "Child process creation: PASS\n";
+
+        // Readiness is separate from the measured HTTP requests.
+        // A matching listener is only a snapshot of current ownership.
+        const auto ownsListener = [&]() -> bool {
+            if (WaitForSingleObject(child.hProcess, 0)
+                    != WAIT_TIMEOUT) {
+                throw std::runtime_error(
+                    "Owned child is not running");
+            }
+
+            constexpr DWORD maxTableBytes = 4 * 1024 * 1024;
+            DWORD bytes = 0;
+            DWORD result = GetExtendedTcpTable(
+                nullptr, &bytes, FALSE, AF_INET,
+                TCP_TABLE_OWNER_PID_LISTENER, 0);
+
+            if (result != ERROR_INSUFFICIENT_BUFFER ||
+                bytes == 0 || bytes > maxTableBytes) {
+                throw std::runtime_error(
+                    "Cannot query TCP listener table");
+            }
+
+            // DWORD storage provides alignment for the Windows API.
+            std::vector<DWORD> buffer(
+                (bytes + sizeof(DWORD) - 1) / sizeof(DWORD));
+            const std::size_t capacity =
+                buffer.size() * sizeof(DWORD);
+
+            result = GetExtendedTcpTable(
+                buffer.data(), &bytes, FALSE, AF_INET,
+                TCP_TABLE_OWNER_PID_LISTENER, 0);
+
+            // The table can grow between the two queries.
+            if (result == ERROR_INSUFFICIENT_BUFFER) {
+                return false;
+            }
+
+            constexpr auto rowsOffset =
+                offsetof(MIB_TCPTABLE_OWNER_PID, table);
+
+            if (result != NO_ERROR || bytes > capacity ||
+                bytes < rowsOffset) {
+                throw std::runtime_error(
+                    "TCP listener table query failed");
+            }
+
+            const auto* raw =
+                reinterpret_cast<const unsigned char*>(buffer.data());
+
+            DWORD count = 0;
+            std::memcpy(&count, raw, sizeof(count));
+
+            if (count > (bytes - rowsOffset) /
+                            sizeof(MIB_TCPROW_OWNER_PID)) {
+                throw std::runtime_error(
+                    "Invalid TCP listener table size");
+            }
+
+            bool matched = false;
+
+            for (DWORD i = 0; i < count; ++i) {
+                MIB_TCPROW_OWNER_PID row{};
+                std::memcpy(&row,
+                    raw + rowsOffset +
+                        static_cast<std::size_t>(i) * sizeof(row),
+                    sizeof(row));
+
+                if (static_cast<USHORT>(row.dwLocalPort)
+                        != address.sin_port) {
+                    continue;
+                }
+
+                if (row.dwLocalAddr != address.sin_addr.s_addr &&
+                    row.dwLocalAddr != 0) {
+                    continue;
+                }
+
+                if (row.dwState != MIB_TCP_STATE_LISTEN ||
+                    row.dwOwningPid != child.dwProcessId ||
+                    row.dwLocalAddr != address.sin_addr.s_addr ||
+                    matched) {
+                    throw std::runtime_error(
+                        "Listener ownership is uncertain");
+                }
+
+                matched = true;
+            }
+
+            return matched &&
+                WaitForSingleObject(child.hProcess, 0)
+                    == WAIT_TIMEOUT;
+        };
+
+        const auto readyDeadline =
+            std::chrono::steady_clock::now() + 5s;
+
+        while (std::chrono::steady_clock::now() < readyDeadline) {
+            if (ownsListener() &&
+                std::chrono::steady_clock::now() <= readyDeadline) {
+                readinessConfirmed = true;
+                break;
+            }
+
+            Sleep(25);
+        }
+
+        if (!readinessConfirmed) {
+            throw std::runtime_error(
+                "Listener readiness deadline exceeded");
+        }
+
+        std::cout << "Listener ownership: PASS\n";
+        std::cout << "Owned listener PID: "
+                  << child.dwProcessId << '\n';
+        std::cout << "Listener readiness: PASS\n";
+        roomsReply.reason = "request not started";
+        bookingsReply.reason = "request not started";
+
+        // Read each response on its own TCP connection, in sequence.
+        // A TCP snapshot is evidence of current ownership, not packet attribution.
+        using Clock = std::chrono::steady_clock;
+        constexpr std::size_t maxResponseBytes = 40960;
+
+        const auto ownsConnection = [&](SOCKET connection) -> bool {
+            sockaddr_in local{};
+            int size = sizeof(local);
+            if (getsockname(connection, reinterpret_cast<sockaddr*>(&local),
+                            &size) != 0 || local.sin_family != AF_INET ||
+                local.sin_addr.s_addr != address.sin_addr.s_addr) {
+                throw std::runtime_error("Cannot identify client endpoint");
+            }
+            constexpr DWORD maxTableBytes = 4 * 1024 * 1024;
+            DWORD bytes = 0;
+            DWORD rc = GetExtendedTcpTable(nullptr, &bytes, FALSE, AF_INET,
+                                          TCP_TABLE_OWNER_PID_ALL, 0);
+            if (rc != ERROR_INSUFFICIENT_BUFFER || bytes == 0 ||
+                bytes > maxTableBytes) {
+                throw std::runtime_error("Cannot query TCP connection table");
+            }
+            std::vector<DWORD> buffer((bytes + sizeof(DWORD) - 1) / sizeof(DWORD));
+            const auto capacity = buffer.size() * sizeof(DWORD);
+            rc = GetExtendedTcpTable(buffer.data(), &bytes, FALSE, AF_INET,
+                                     TCP_TABLE_OWNER_PID_ALL, 0);
+            if (rc == ERROR_INSUFFICIENT_BUFFER) return false;
+            constexpr auto offset = offsetof(MIB_TCPTABLE_OWNER_PID, table);
+            if (rc != NO_ERROR || bytes < offset || bytes > capacity) {
+                throw std::runtime_error("TCP connection table query failed");
+            }
+            const auto* raw = reinterpret_cast<const unsigned char*>(buffer.data());
+            DWORD count = 0;
+            std::memcpy(&count, raw, sizeof(count));
+            if (count > (bytes - offset) / sizeof(MIB_TCPROW_OWNER_PID)) {
+                throw std::runtime_error("Invalid TCP connection table size");
+            }
+            bool matched = false;
+            for (DWORD i = 0; i < count; ++i) {
+                MIB_TCPROW_OWNER_PID row{};
+                std::memcpy(&row, raw + offset + static_cast<std::size_t>(i) * sizeof(row),
+                            sizeof(row));
+                if (row.dwState != MIB_TCP_STATE_ESTAB ||
+                    row.dwLocalAddr != address.sin_addr.s_addr ||
+                    static_cast<USHORT>(row.dwLocalPort) != address.sin_port ||
+                    row.dwRemoteAddr != local.sin_addr.s_addr ||
+                    static_cast<USHORT>(row.dwRemotePort) != local.sin_port) {
+                    continue;
+                }
+                if (row.dwOwningPid != child.dwProcessId || matched) {
+                    throw std::runtime_error("Connected endpoint ownership uncertain");
+                }
+                matched = true;
+            }
+            return matched && WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT;
+        };
+
+        // One absolute deadline is used for all send/receive operations.
+        const auto waitSocket = [](SOCKET s, bool writing, Clock::time_point deadline) {
+            const auto now = Clock::now();
+            if (now >= deadline) throw std::runtime_error("Socket deadline exceeded");
+            auto us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
+            if (us < 1) us = 1;
+            timeval timeout{};
+            timeout.tv_sec = static_cast<long>(us / 1000000);
+            timeout.tv_usec = static_cast<long>(us % 1000000);
+            fd_set io, errors;
+            FD_ZERO(&io); FD_SET(s, &io);
+            FD_ZERO(&errors); FD_SET(s, &errors);
+            const int rc = select(0, writing ? nullptr : &io,
+                                  writing ? &io : nullptr, &errors, &timeout);
+            if (rc == 0 || Clock::now() > deadline) {
+                throw std::runtime_error("Socket deadline exceeded");
+            }
+            if (rc == SOCKET_ERROR || FD_ISSET(s, &errors)) {
+                throw std::runtime_error("Socket readiness failed");
+            }
+        };
+
+        struct ReplyFrame {
+            int status;
+            std::size_t bodyStart;
+            std::size_t bodyLength;
+        };
+
+        // The controlled backend sends HTTP/1.1 with Content-Length.
+        // Unsupported/ambiguous framing must never be accepted as complete.
+        const auto parseFrame = [&](const std::string& wire, std::size_t headerEnd) {
+            const std::string_view view(wire);
+            const auto firstEnd = view.find("\r\n");
+            if (firstEnd == std::string_view::npos || firstEnd > headerEnd) {
+                throw std::runtime_error("Invalid HTTP status line");
+            }
+            const auto statusLine = view.substr(0, firstEnd);
+            const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+            if (statusLine.size() < 13 || statusLine.substr(0, 9) != "HTTP/1.1 " ||
+                !digit(statusLine[9]) || !digit(statusLine[10]) || !digit(statusLine[11]) ||
+                statusLine[12] != ' ') {
+                throw std::runtime_error("Unsupported HTTP status line");
+            }
+            for (unsigned char c : statusLine.substr(13)) {
+                if ((c < 32 && c != '\t') || c == 127) {
+                    throw std::runtime_error("Invalid HTTP reason phrase");
+                }
+            }
+            const int status = (statusLine[9] - '0') * 100 +
+                               (statusLine[10] - '0') * 10 + statusLine[11] - '0';
+            if (status < 200 || status > 599) {
+                throw std::runtime_error("Unsupported HTTP response status framing");
+            }
+            const auto trim = [](std::string_view value) {
+                while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+                    value.remove_prefix(1);
+                while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
+                    value.remove_suffix(1);
+                return value;
+            };
+            const auto tokenChar = [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') ||
+                       std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
+            };
+            bool lengthSeen = false;
+            std::size_t length = 0;
+            for (std::size_t pos = firstEnd + 2; pos < headerEnd;) {
+                const auto end = view.find("\r\n", pos);
+                if (end == std::string_view::npos || end > headerEnd) {
+                    throw std::runtime_error("Invalid HTTP header framing");
+                }
+                const auto line = view.substr(pos, end - pos);
+                const auto colon = line.find(':');
+                if (colon == std::string_view::npos || colon == 0) {
+                    throw std::runtime_error("Invalid HTTP header");
+                }
+                std::string name(line.substr(0, colon));
+                for (char& c : name) {
+                    if (!tokenChar(c)) throw std::runtime_error("Invalid HTTP header name");
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
+                }
+                const auto value = trim(line.substr(colon + 1));
+                for (unsigned char c : value) {
+                    if ((c < 32 && c != '\t') || c == 127) {
+                        throw std::runtime_error("Invalid HTTP header value");
+                    }
+                }
+                if (name == "transfer-encoding") {
+                    throw std::runtime_error("Unsupported transfer encoding");
+                }
+                if (name == "content-encoding" && value != "identity") {
+                    throw std::runtime_error("Unsupported content encoding");
+                }
+                if (name == "content-length") {
+                    if (lengthSeen || value.empty()) {
+                        throw std::runtime_error("Ambiguous Content-Length");
+                    }
+                    lengthSeen = true;
+                    for (char c : value) {
+                        if (!digit(c)) throw std::runtime_error("Invalid Content-Length");
+                        const auto d = static_cast<std::size_t>(c - '0');
+                        if (length > (maxResponseBytes - d) / 10) {
+                            throw std::runtime_error("HTTP response size limit exceeded");
+                        }
+                        length = length * 10 + d;
+                    }
+                }
+                pos = end + 2;
+            }
+            const std::size_t bodyStart = headerEnd + 4;
+            if (status == 204 || status == 304) {
+                if (status == 204 && lengthSeen) {
+                    throw std::runtime_error("Invalid framing for HTTP 204");
+                }
+                length = 0;
+            } else if (!lengthSeen) {
+                throw std::runtime_error("Missing Content-Length; unsupported framing");
+            }
+            if (bodyStart > maxResponseBytes || length > maxResponseBytes - bodyStart) {
+                throw std::runtime_error("HTTP response size limit exceeded");
+            }
+            return ReplyFrame{status, bodyStart, length};
+        };
+
+        const auto request = [&](const char* route, const nlohmann::json& expected,
+                                 RequestResult& outcome) {
+            SOCKET connection = INVALID_SOCKET;
+            try {
+                if (!ownsListener()) throw std::runtime_error("Listener ownership uncertain");
+                connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                if (connection == INVALID_SOCKET) throw std::runtime_error("Cannot create HTTP socket");
+                u_long nonblocking = 1;
+                if (ioctlsocket(connection, FIONBIO, &nonblocking) != 0) {
+                    throw std::runtime_error("Cannot configure nonblocking HTTP socket");
+                }
+                const auto connectDeadline = Clock::now() + 2s;
+                if (connect(connection, reinterpret_cast<const sockaddr*>(&address),
+                            sizeof(address)) == SOCKET_ERROR) {
+                    if (WSAGetLastError() != WSAEWOULDBLOCK) {
+                        throw std::runtime_error("HTTP connection failed");
+                    }
+                    waitSocket(connection, true, connectDeadline);
+                    int error = 0;
+                    int size = sizeof(error);
+                    if (getsockopt(connection, SOL_SOCKET, SO_ERROR,
+                                   reinterpret_cast<char*>(&error), &size) != 0 || error != 0) {
+                        throw std::runtime_error("HTTP connection failed");
+                    }
+                }
+                bool owned = false;
+                while (Clock::now() < connectDeadline) {
+                    if (ownsConnection(connection) && ownsListener() &&
+                        Clock::now() <= connectDeadline) {
+                        owned = true;
+                        break;
+                    }
+                    Sleep(10);
+                }
+                if (!owned) throw std::runtime_error("Connected endpoint ownership uncertain");
+                std::cout << "GET " << route << " connected peer PID: " << child.dwProcessId << '\n';
+
+                const std::string query = std::string("GET ") + route +
+                    " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
+                    "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+                const auto start = Clock::now();
+                const auto deadline = start + 2s;
+                std::size_t sent = 0;
+                while (sent < query.size()) {
+                    waitSocket(connection, true, deadline);
+                    const int n = send(connection, query.data() + sent,
+                                       static_cast<int>(query.size() - sent), 0);
+                    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+                    if (n <= 0) throw std::runtime_error("HTTP send failed");
+                    sent += static_cast<std::size_t>(n);
+                    outcome.sent = true;
+                    if (Clock::now() > deadline) throw std::runtime_error("HTTP deadline exceeded");
+                }
+
+                std::string wire;
+                std::optional<ReplyFrame> frame;
+                char block[4096];
+                while (true) {
+                    waitSocket(connection, false, deadline);
+                    // Read at most one byte beyond the cap to detect overflow.
+                    const auto allowance = maxResponseBytes - outcome.bytes + 1;
+                    const int capacity = static_cast<int>(
+                        (std::min)(sizeof(block), allowance));
+                    const int n = recv(connection, block, capacity, 0);
+                    const int receiveError = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                    const auto receivedAt = Clock::now();
+                    if (n == SOCKET_ERROR && receiveError == WSAEWOULDBLOCK) continue;
+                    if (n <= 0) throw std::runtime_error("HTTP response incomplete or receive failed");
+                    outcome.bytes += static_cast<std::size_t>(n);
+                    outcome.elapsedMs = std::chrono::duration<double, std::milli>(receivedAt - start).count();
+                    if (receivedAt > deadline) throw std::runtime_error("HTTP deadline exceeded");
+                    if (outcome.bytes > maxResponseBytes) {
+                        throw std::runtime_error("HTTP response size limit exceeded");
+                    }
+                    wire.append(block, static_cast<std::size_t>(n));
+                    if (!frame) {
+                        const auto headerEnd = wire.find("\r\n\r\n");
+                        if (headerEnd != std::string::npos) frame = parseFrame(wire, headerEnd);
+                    }
+                    if (!frame) continue;
+                    const auto total = frame->bodyStart + frame->bodyLength;
+                    if (wire.size() > total) throw std::runtime_error("Unexpected extra HTTP bytes");
+                    if (wire.size() != total) continue;
+                    outcome.status = frame->status;
+                    outcome.complete = true;
+                    break;
+                }
+                if (!ownsListener()) throw std::runtime_error("Listener ownership uncertain after response");
+                outcome.trusted = true;
+                const auto body = nlohmann::json::parse(
+                    wire.begin() + static_cast<std::ptrdiff_t>(frame->bodyStart), wire.end(), nullptr, false);
+                outcome.jsonMatches = !body.is_discarded() && body == expected;
+                outcome.passed = outcome.status == 200 && outcome.jsonMatches;
+                outcome.reason = outcome.passed ? "verified" :
+                    (outcome.status != 200 ? "unexpected HTTP status" : "unexpected JSON");
+            } catch (const std::runtime_error& error) {
+                outcome.trusted = false;
+                outcome.reason = error.what();
+            } catch (...) {
+                outcome.trusted = false;
+                outcome.reason = "unexpected HTTP client error";
+            }
+            if (connection != INVALID_SOCKET && closesocket(connection) != 0) {
+                socketCleanupOk = false;
+                outcome.trusted = false;
+                outcome.passed = false;
+                outcome.reason = "HTTP socket cleanup failed";
+            }
+        };
+
+        request("/api/rooms", nlohmann::json::parse(R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"), roomsReply);
+        if (roomsReply.complete && roomsReply.trusted && socketCleanupOk) {
+            request("/api/bookings", nlohmann::json::parse(R"({"bookings":[]})"), bookingsReply);
+        } else {
+            bookingsReply.reason = "first request did not complete reliably";
+        }
+
+        aliveBeforeCleanup = WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT;
+        std::cout << "Owned child alive before cleanup: "
+                  << (aliveBeforeCleanup ? "PASS" : "FAIL") << '\n';
+
+    } catch (const std::exception& error) {
+        std::cerr << "RS09 error: " << error.what() << '\n';
+    } catch (...) {
+        std::cerr << "Unexpected RS09 error\n";
+    }
+    if (!readinessConfirmed) {
+        std::cerr << "READY_INCONCLUSIVE\n";
+    }
+
+    const auto report = [](const char* route, const RequestResult& r) {
+        const char* verdict = !r.sent ? "NOT RUN" :
+            (!r.complete || !r.trusted ? "Unknown" : (r.passed ? "PASS" : "FAIL"));
+        std::cout << "GET " << route << ": " << verdict
+                  << " (" << r.reason << ")";
+        if (r.sent) {
+            if (r.status != 0) std::cout << "; HTTP " << r.status;
+            std::cout << "; JSON=" << (r.trusted ? (r.jsonMatches ? "PASS" : "FAIL") : "NOT VERIFIED")
+                      << "; received_bytes=" << r.bytes;
+            if (r.complete) std::cout << "; elapsed_ms=" << r.elapsedMs;
+            else if (r.bytes != 0) std::cout << "; partial_elapsed_ms=" << r.elapsedMs;
+        }
+        std::cout << '\n';
+    };
+    report("/api/rooms", roomsReply);
+    report("/api/bookings", bookingsReply);
+
+    if (winsockStarted && WSACleanup() != 0) socketCleanupOk = false;
+    std::cout << "Socket cleanup: " << (!winsockStarted ? "NOT RUN" : (socketCleanupOk ? "PASS" : "FAIL")) << '\n';
+
+    const bool hasProcessResources =
+        child.hProcess != nullptr || child.hThread != nullptr ||
+        job != nullptr;
+
+    bool processExited = true;
+
+    if (child.hProcess != nullptr) {
+        if (WaitForSingleObject(child.hProcess, 0)
+                != WAIT_OBJECT_0) {
+
+            if (!TerminateProcess(child.hProcess, 99)) {
+                processCleanupOk = false;
+            }
+        }
+
+        processExited =
+            WaitForSingleObject(child.hProcess, 5000)
+                == WAIT_OBJECT_0;
+
+        if (processExited) {
+            std::cout << "Owned child exit confirmed: PASS\n";
+        } else {
+            std::cerr << "Owned child exit confirmation: FAIL\n";
+            processCleanupOk = false;
+        }
+    }
+
+    if (child.hThread != nullptr) {
+        if (!CloseHandle(child.hThread)) {
+            processCleanupOk = false;
+        }
+    }
+
+    if (child.hProcess != nullptr) {
+        if (!CloseHandle(child.hProcess)) {
+            processCleanupOk = false;
+        }
+    }
+
+    if (job != nullptr) {
+        if (!CloseHandle(job)) {
+            processCleanupOk = false;
+        }
+    }
+
+    if (!processCleanupOk) {
+        std::cerr << "Process cleanup: FAIL\n";
+    } else if (hasProcessResources) {
+        std::cout << "Process cleanup: PASS\n";
+    } else {
+        std::cout << "Process cleanup: NOT RUN\n";
+    }
+
+    if (!processExited) {
+        std::cerr << "Database retained: process exit uncertain\n";
+        return 1;
+    }
+
+    if (ownsDatabaseFiles) {
+        bool cleanupOk = true;
+
+        for (const auto* name : databaseFiles) {
+            const auto file = root / name;
+            std::error_code ec;
+
+            const auto status = fs::symlink_status(file, ec);
+
+            if (ec == std::errc::no_such_file_or_directory) {
+                continue;
+            }
+
+            if (ec) {
+                cleanupOk = false;
+                continue;
+            }
+
+            if (!fs::exists(status)) {
+                continue;
+            }
+
+            if (!fs::is_regular_file(status)) {
+                cleanupOk = false;
+                continue;
+            }
+
+            if (!fs::remove(file, ec) || ec) {
+                cleanupOk = false;
+            }
+        }
+
+        if (!cleanupOk) {
+            std::cerr << "Database file cleanup: FAIL\n";
+            return 1;
+        }
+
+        std::cout << "Database file cleanup: PASS\n";
+    }
+
+    if (ownsDirectory) {
+        std::error_code ec;
+
+        if (!fs::remove(root, ec) || ec) {
+            std::cerr << "Temporary directory cleanup: FAIL\n";
+            return 1;
+        }
+
+        const bool remains = fs::exists(root, ec);
+
+        if (ec || remains) {
+            std::cerr << "Directory removal verification: FAIL\n";
+            return 1;
+        }
+
+        std::cout << "Temporary directory cleanup: PASS\n";
+    }
+
+    if (readinessConfirmed && roomsReply.complete && roomsReply.trusted && roomsReply.passed &&
+        bookingsReply.complete && bookingsReply.trusted && bookingsReply.passed &&
+        aliveBeforeCleanup && processCleanupOk && socketCleanupOk &&
+        processExited && ownsDirectory && ownsDatabaseFiles) {
+        std::cout << "RS09 Healthy fixture: PASS\n";
+        return 0;
+    }
+    std::cerr << "RS09 Healthy fixture: FAIL or INCONCLUSIVE\n";
+    return 1;
+}
