@@ -15,9 +15,23 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(RIVIVE_BUILD_APP "Build the desktop and booking applications" ON)
+if(RIVIVE_BUILD_APP)
+    add_subdirectory("RiviveShield")
+    add_subdirectory("BookingBackend")
+endif()
 
-# TODO: Add tests and install targets if needed.
-
-add_subdirectory("RiviveShield")
-
-add_subdirectory("BookingBackend")
+enable_testing()
+add_library(rs13_plan_policy STATIC Diagnosis/PlanPolicy.cpp)
+target_include_directories(rs13_plan_policy PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts")
+add_executable(rs13_plan_policy_checks Diagnosis/PlanPolicyTests.cpp)
+target_link_libraries(rs13_plan_policy_checks PRIVATE rs13_plan_policy)
+if(MSVC)
+    # Older CMake policies supply /W3. Keep the application subdirectories unchanged.
+    string(REGEX REPLACE "(^| )/W[0-4]( |$)" " " CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    foreach(target rs13_plan_policy rs13_plan_policy_checks)
+        target_compile_options(${target} PRIVATE /W4 /WX /permissive-)
+    endforeach()
+endif()
+add_test(NAME RS13_plan_policy COMMAND rs13_plan_policy_checks)
