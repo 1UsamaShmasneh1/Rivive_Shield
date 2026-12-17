@@ -44,8 +44,12 @@ int wmain(int argc, wchar_t* argv[])
     bool socketCleanupOk = true;
     bool aliveBeforeCleanup = false;
     struct RequestResult {
+        bool started = false;
         bool sent = false;
+        bool fullySent = false;
+        bool framedBytesReceived = false;
         bool complete = false;
+        bool contentLengthVerified = false;
         bool trusted = false;
         bool jsonMatches = false;
         bool passed = false;
@@ -55,6 +59,15 @@ int wmain(int argc, wchar_t* argv[])
         std::string reason = "readiness not confirmed";
     };
     RequestResult roomsReply, bookingsReply;
+    RequestResult http500Reply, roomsAfter500Reply;
+    bool http500AliveBefore = false;
+    bool http500AliveAfter = false;
+    bool http500UnexpectedExit = false;
+    bool http500AliveAtCleanup = false;
+    bool http500CleanupExitCodeVerified = false;
+    bool http500DatabaseVerified = false;
+    bool http500DatabaseMismatch = false;
+    std::optional<Booking> http500SeededBooking;
 
     const char* databaseFiles[] = {
         "booking.db",
@@ -65,6 +78,8 @@ int wmain(int argc, wchar_t* argv[])
 
     const bool ownedProcessExit =
         argc == 3 && std::wstring_view(argv[2]) == L"--owned-process-exit";
+    const bool completeHttp500 =
+        argc == 3 && std::wstring_view(argv[2]) == L"--complete-http-500";
     enum class ExitVerdict { NotRun, Pass, Fail, Inconclusive };
     ExitVerdict exitVerdict = ExitVerdict::NotRun;
     bool exitAttempted = false;
@@ -83,9 +98,9 @@ int wmain(int argc, wchar_t* argv[])
     };
 
     try {
-        if (argc != 2 && !ownedProcessExit) {
+        if (argc != 2 && !ownedProcessExit && !completeHttp500) {
             std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe> "
-                         "[--owned-process-exit]\n";
+                         "[--owned-process-exit | --complete-http-500]\n";
             return 2;
         }
 
@@ -195,9 +210,64 @@ int wmain(int argc, wchar_t* argv[])
             }
 
             std::cout << "Initial booking count: 0 - PASS\n";
+
+            if (completeHttp500) {
+                const BookingRequest seedRequest{
+                    "demo-003",
+                    "room-01",
+                    {UtcTime{std::chrono::milliseconds{1798794000000LL}},
+                     UtcTime{std::chrono::milliseconds{1798797600000LL}}},
+                    "Study session"};
+
+                const UtcTime syntheticNow{
+                    std::chrono::milliseconds{253402300800000LL}};
+
+                const auto createResult =
+                    store.createIfAvailable(seedRequest, syntheticNow);
+
+                const auto *created =
+                    std::get_if<BookingCreateResult>(&createResult);
+
+                if (!created || !created->created) {
+                    throw std::runtime_error(
+                        "HTTP 500 booking seed failed");
+                }
+
+                const auto seededResult = store.snapshot();
+
+                const auto *seededSnapshot =
+                    std::get_if<BookingSnapshot>(&seededResult);
+
+                if (!seededSnapshot ||
+                    seededSnapshot->bookings.size() != 1) {
+                    throw std::runtime_error(
+                        "HTTP 500 seeded booking count invalid");
+                }
+
+                const auto &saved =
+                    seededSnapshot->bookings.front();
+
+                if (saved.id != seedRequest.id ||
+                    saved.roomId != seedRequest.roomId ||
+                    saved.interval.start != seedRequest.interval.start ||
+                    saved.interval.end != seedRequest.interval.end ||
+                    saved.syntheticLabel != seedRequest.syntheticLabel ||
+                    saved.createdAt != syntheticNow ||
+                    saved.version != created->booking.version) {
+                    throw std::runtime_error(
+                        "HTTP 500 seeded booking verification failed");
+                }
+
+                http500SeededBooking = saved;
+
+                std::cout << "Synthetic booking creation: PASS\n";
+                std::cout << "Seeded booking count: 1 - PASS\n";
+                std::cout << "Seeded booking verification: PASS\n";
+            }
         }
 
         std::cout << "Database initialization scope completed\n";
+
         WSADATA wsaData{};
 
         if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
@@ -464,31 +534,63 @@ int wmain(int argc, wchar_t* argv[])
         };
 
         // One absolute deadline is used for all send/receive operations.
-        const auto waitSocket = [](SOCKET s, bool writing, Clock::time_point deadline) {
+        const auto waitSocket = [](SOCKET s, bool writing,
+                                   Clock::time_point deadline,
+                                   bool allowTimeout = false) -> bool {
             const auto now = Clock::now();
-            if (now >= deadline) throw std::runtime_error("Socket deadline exceeded");
-            auto us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-            if (us < 1) us = 1;
+
+            if (now >= deadline) {
+                if (allowTimeout)
+                    return false;
+                throw std::runtime_error("Socket deadline exceeded");
+            }
+
+            auto us = std::chrono::duration_cast<
+                          std::chrono::microseconds>(deadline - now)
+                          .count();
+
+            if (us < 1)
+                us = 1;
+
             timeval timeout{};
             timeout.tv_sec = static_cast<long>(us / 1000000);
             timeout.tv_usec = static_cast<long>(us % 1000000);
+
             fd_set io, errors;
-            FD_ZERO(&io); FD_SET(s, &io);
-            FD_ZERO(&errors); FD_SET(s, &errors);
-            const int rc = select(0, writing ? nullptr : &io,
-                                  writing ? &io : nullptr, &errors, &timeout);
-            if (rc == 0 || Clock::now() > deadline) {
-                throw std::runtime_error("Socket deadline exceeded");
-            }
+            FD_ZERO(&io);
+            FD_SET(s, &io);
+            FD_ZERO(&errors);
+            FD_SET(s, &errors);
+
+            const int rc = select(
+                0,
+                writing ? nullptr : &io,
+                writing ? &io : nullptr,
+                &errors,
+                &timeout);
+
             if (rc == SOCKET_ERROR || FD_ISSET(s, &errors)) {
                 throw std::runtime_error("Socket readiness failed");
             }
+
+            if (rc == 0) {
+                if (allowTimeout)
+                    return false;
+                throw std::runtime_error("Socket deadline exceeded");
+            }
+
+            if (Clock::now() > deadline) {
+                throw std::runtime_error("Socket deadline exceeded");
+            }
+
+            return true;
         };
 
         struct ReplyFrame {
             int status;
             std::size_t bodyStart;
             std::size_t bodyLength;
+            bool usesContentLength;
         };
 
         // The controlled backend sends HTTP/1.1 with Content-Length.
@@ -585,16 +687,27 @@ int wmain(int argc, wchar_t* argv[])
             if (bodyStart > maxResponseBytes || length > maxResponseBytes - bodyStart) {
                 throw std::runtime_error("HTTP response size limit exceeded");
             }
-            return ReplyFrame{status, bodyStart, length};
+            return ReplyFrame{
+                status,
+                bodyStart,
+                length,
+                lengthSeen && status != 204 && status != 304};
         };
 
-        const auto request = [&](const char* route, const nlohmann::json& expected,
-                                 RequestResult& outcome) {
+        const auto request = [&](const char *route,
+                                 const nlohmann::json &expected,
+                                 RequestResult &outcome,
+                                 const char *method = "GET",
+                                 const std::string &payload = "",
+                                 int expectedStatus = 200) {
+            outcome.started = true;
             SOCKET connection = INVALID_SOCKET;
             try {
-                if (!ownsListener()) throw std::runtime_error("Listener ownership uncertain");
+                if (!ownsListener())
+                    throw std::runtime_error("Listener ownership uncertain");
                 connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                if (connection == INVALID_SOCKET) throw std::runtime_error("Cannot create HTTP socket");
+                if (connection == INVALID_SOCKET)
+                    throw std::runtime_error("Cannot create HTTP socket");
                 u_long nonblocking = 1;
                 if (ioctlsocket(connection, FIONBIO, &nonblocking) != 0) {
                     throw std::runtime_error("Cannot configure nonblocking HTTP socket");
@@ -622,12 +735,24 @@ int wmain(int argc, wchar_t* argv[])
                     }
                     Sleep(10);
                 }
-                if (!owned) throw std::runtime_error("Connected endpoint ownership uncertain");
-                std::cout << "GET " << route << " connected peer PID: " << child.dwProcessId << '\n';
+                if (!owned)
+                    throw std::runtime_error("Connected endpoint ownership uncertain");
+                std::cout << method << " " << route
+                          << " connected peer PID: "
+                          << child.dwProcessId << '\n';
 
-                const std::string query = std::string("GET ") + route +
-                    " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
-                    "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+                std::string query = std::string(method) + " " + route +
+                                    " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
+                                    "\r\nAccept: application/json\r\nConnection: close\r\n";
+
+                if (std::string_view(method) == "POST") {
+                    query += "Content-Type: application/json\r\n";
+                    query += "Content-Length: " +
+                             std::to_string(payload.size()) + "\r\n";
+                }
+
+                query += "\r\n";
+                query += payload;
                 const auto start = Clock::now();
                 const auto deadline = start + 2s;
                 std::size_t sent = 0;
@@ -635,18 +760,26 @@ int wmain(int argc, wchar_t* argv[])
                     waitSocket(connection, true, deadline);
                     const int n = send(connection, query.data() + sent,
                                        static_cast<int>(query.size() - sent), 0);
-                    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
-                    if (n <= 0) throw std::runtime_error("HTTP send failed");
+                    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+                        continue;
+                    if (n <= 0)
+                        throw std::runtime_error("HTTP send failed");
                     sent += static_cast<std::size_t>(n);
                     outcome.sent = true;
-                    if (Clock::now() > deadline) throw std::runtime_error("HTTP deadline exceeded");
+                    if (Clock::now() > deadline)
+                        throw std::runtime_error("HTTP deadline exceeded");
                 }
-
+                outcome.fullySent = true;
                 std::string wire;
                 std::optional<ReplyFrame> frame;
                 char block[4096];
                 while (true) {
-                    waitSocket(connection, false, deadline);
+                    if (!waitSocket(connection, false, deadline,
+                                    completeHttp500 &&
+                                        outcome.complete &&
+                                        outcome.contentLengthVerified)) {
+                        break;
+                    }
                     // Read at most one byte beyond the cap to detect overflow.
                     const auto allowance = maxResponseBytes - outcome.bytes + 1;
                     const int capacity = static_cast<int>(
@@ -654,35 +787,106 @@ int wmain(int argc, wchar_t* argv[])
                     const int n = recv(connection, block, capacity, 0);
                     const int receiveError = n == SOCKET_ERROR ? WSAGetLastError() : 0;
                     const auto receivedAt = Clock::now();
-                    if (n == SOCKET_ERROR && receiveError == WSAEWOULDBLOCK) continue;
-                    if (n <= 0) throw std::runtime_error("HTTP response incomplete or receive failed");
+                    if (n == SOCKET_ERROR && receiveError == WSAEWOULDBLOCK)
+                        continue;
+                    if (completeHttp500 && n == 0) {
+                        if (receivedAt > deadline) {
+                            throw std::runtime_error(
+                                "HTTP deadline exceeded");
+                        }
+
+                        if (!frame ||
+                            wire.size() != frame->bodyStart +
+                                               frame->bodyLength) {
+                            throw std::runtime_error(
+                                "HTTP response incomplete");
+                        }
+
+                        outcome.status = frame->status;
+                        outcome.contentLengthVerified = frame->usesContentLength;
+                        outcome.complete = true;
+                        break;
+                    }
+
+                    if (n <= 0) {
+                        throw std::runtime_error(
+                            "HTTP response incomplete or receive failed");
+                    }
                     outcome.bytes += static_cast<std::size_t>(n);
-                    outcome.elapsedMs = std::chrono::duration<double, std::milli>(receivedAt - start).count();
-                    if (receivedAt > deadline) throw std::runtime_error("HTTP deadline exceeded");
+
+                    if (completeHttp500 && outcome.complete) {
+                        outcome.complete = false;
+                        outcome.contentLengthVerified = false;
+
+                        throw std::runtime_error(
+                            "Unexpected extra HTTP bytes");
+                    }
+
+                    outcome.elapsedMs =
+                        std::chrono::duration<double, std::milli>(
+                            receivedAt - start)
+                            .count();
+                    if (receivedAt > deadline)
+                        throw std::runtime_error("HTTP deadline exceeded");
                     if (outcome.bytes > maxResponseBytes) {
                         throw std::runtime_error("HTTP response size limit exceeded");
                     }
                     wire.append(block, static_cast<std::size_t>(n));
                     if (!frame) {
                         const auto headerEnd = wire.find("\r\n\r\n");
-                        if (headerEnd != std::string::npos) frame = parseFrame(wire, headerEnd);
+                        if (headerEnd != std::string::npos)
+                            frame = parseFrame(wire, headerEnd);
                     }
-                    if (!frame) continue;
+                    if (!frame)
+                        continue;
                     const auto total = frame->bodyStart + frame->bodyLength;
-                    if (wire.size() > total) throw std::runtime_error("Unexpected extra HTTP bytes");
-                    if (wire.size() != total) continue;
+                    if (wire.size() > total)
+                        throw std::runtime_error("Unexpected extra HTTP bytes");
+                    if (wire.size() != total)
+                        continue;
+                    outcome.framedBytesReceived = true;
                     outcome.status = frame->status;
+
                     outcome.complete = true;
-                    break;
+
+                    if (!completeHttp500) {
+                        break;
+                    }
+
+                    outcome.contentLengthVerified = frame->usesContentLength;
                 }
-                if (!ownsListener()) throw std::runtime_error("Listener ownership uncertain after response");
+                if (!ownsListener())
+                    throw std::runtime_error("Listener ownership uncertain after response");
                 outcome.trusted = true;
-                const auto body = nlohmann::json::parse(
-                    wire.begin() + static_cast<std::ptrdiff_t>(frame->bodyStart), wire.end(), nullptr, false);
-                outcome.jsonMatches = !body.is_discarded() && body == expected;
-                outcome.passed = outcome.status == 200 && outcome.jsonMatches;
-                outcome.reason = outcome.passed ? "verified" :
-                    (outcome.status != 200 ? "unexpected HTTP status" : "unexpected JSON");
+                const auto bodyBegin =
+                    wire.begin() + static_cast<std::ptrdiff_t>(frame->bodyStart);
+
+                const bool containsRawNul =
+                    completeHttp500 &&
+                    std::find(bodyBegin, wire.end(), '\0') != wire.end();
+
+                const auto body = containsRawNul
+                                      ? nlohmann::json(nlohmann::json::value_t::discarded)
+                                      : nlohmann::json::parse(bodyBegin, wire.end(), nullptr, false);
+                if (completeHttp500 && expectedStatus == 500) {
+                    outcome.jsonMatches =
+                        body.is_object() &&
+                        !body.contains("booking") &&
+                        body.contains("error") &&
+                        body["error"].is_object() &&
+                        body["error"].contains("code") &&
+                        body["error"]["code"] ==
+                            "RESPONSE_SERIALIZATION_FAILED";
+                } else {
+                    outcome.jsonMatches =
+                        !body.is_discarded() && body == expected;
+                }
+
+                outcome.passed =
+                    outcome.status == expectedStatus &&
+                    outcome.jsonMatches;
+
+                outcome.reason = outcome.passed ? "verified" : (outcome.status != expectedStatus ? "unexpected HTTP status" : "unexpected JSON");
             } catch (const std::runtime_error& error) {
                 outcome.trusted = false;
                 outcome.reason = error.what();
@@ -699,10 +903,88 @@ int wmain(int argc, wchar_t* argv[])
         };
 
         request("/api/rooms", nlohmann::json::parse(R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"), roomsReply);
-        if (roomsReply.complete && roomsReply.trusted && socketCleanupOk) {
-            request("/api/bookings", nlohmann::json::parse(R"({"bookings":[]})"), bookingsReply);
+        if (completeHttp500) {
+            http500Reply.reason = "first GET did not pass";
+            roomsAfter500Reply.reason = "POST did not pass";
+            const auto verifyOwnedProcess = [&](const char *stage) {
+                BOOL inJob = FALSE;
+
+                const bool verified =
+                    WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT &&
+                    GetProcessId(child.hProcess) == child.dwProcessId &&
+                    job != nullptr &&
+                    IsProcessInJob(child.hProcess, job, &inJob) &&
+                    inJob &&
+                    ownsListener();
+
+                std::cout << stage
+                          << " - owned process identity: "
+                          << (verified ? "PASS" : "INCONCLUSIVE")
+                          << "; PID=" << child.dwProcessId << '\n';
+
+                return verified;
+            };
+
+            if (roomsReply.complete &&
+                roomsReply.trusted &&
+                roomsReply.passed &&
+                socketCleanupOk) {
+                http500AliveBefore =
+                    verifyOwnedProcess("Before POST");
+
+                if (!http500AliveBefore) {
+                    throw std::runtime_error(
+                        "Pre-POST process identity uncertain");
+                }
+                const std::string payload = R"({
+                    "requestId": "demo-003",
+                    "roomId": "room-01",
+                    "startsAt": "2027-01-01T09:00:00.000Z",
+                    "endsAt": "2027-01-01T10:00:00.000Z",
+                    "label": "Study session"
+                })";
+
+                request(
+                    "/api/bookings",
+                    nlohmann::json{},
+                    http500Reply,
+                    "POST",
+                    payload,
+                    500);
+
+                http500AliveAfter =
+                    verifyOwnedProcess("After POST");
+
+                if (!http500AliveAfter) {
+                    throw std::runtime_error(
+                        "Post-response process identity uncertain");
+                }
+
+                if (http500Reply.complete &&
+                    http500Reply.trusted &&
+                    http500Reply.passed &&
+                    socketCleanupOk) {
+
+                    request(
+                        "/api/rooms",
+                        nlohmann::json::parse(
+                            R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"),
+                        roomsAfter500Reply);
+                }
+            }
         } else {
-            bookingsReply.reason = "first request did not complete reliably";
+            if (roomsReply.complete &&
+                roomsReply.trusted &&
+                socketCleanupOk) {
+
+                request(
+                    "/api/bookings",
+                    nlohmann::json::parse(R"({"bookings":[]})"),
+                    bookingsReply);
+            } else {
+                bookingsReply.reason =
+                    "first request did not complete reliably";
+            }
         }
 
         const DWORD preCleanupState = WaitForSingleObject(child.hProcess, 0);
@@ -802,7 +1084,7 @@ int wmain(int argc, wchar_t* argv[])
             }
         }
 
-    } catch (const std::exception& error) {
+    } catch (const std::exception &error) {
         std::cerr << "RS09 error: " << error.what() << '\n';
     } catch (...) {
         std::cerr << "Unexpected RS09 error\n";
@@ -840,23 +1122,65 @@ int wmain(int argc, wchar_t* argv[])
                   << verdictName(exitVerdict) << '\n';
     }
 
-    const auto report = [ownedProcessExit](const char* route, const RequestResult& r) {
-        const char* verdict = !r.sent ? "NOT RUN" :
-            (!r.complete || !r.trusted ? (ownedProcessExit ? "INCONCLUSIVE" : "Unknown") :
-                                         (r.passed ? "PASS" : "FAIL"));
-        std::cout << "GET " << route << ": " << verdict
+    const auto report = [ownedProcessExit, completeHttp500](
+                            const char *route,
+                            const RequestResult &r,
+                            const char *method = "GET") {
+        const bool started = completeHttp500 ? r.started : r.sent;
+        const char *verdict = !started ? "NOT RUN" : (!r.complete || !r.trusted ? ((ownedProcessExit || completeHttp500) ? "INCONCLUSIVE" : "Unknown") : (r.passed ? "PASS" : "FAIL"));
+        std::cout << method << " " << route << ": " << verdict
                   << " (" << r.reason << ")";
         if (r.sent) {
-            if (r.status != 0) std::cout << "; HTTP " << r.status;
+            if (r.status != 0)
+                std::cout << "; HTTP " << r.status;
             std::cout << "; JSON=" << (r.trusted ? (r.jsonMatches ? "PASS" : "FAIL") : "NOT VERIFIED")
                       << "; received_bytes=" << r.bytes;
-            if (r.complete) std::cout << "; elapsed_ms=" << r.elapsedMs;
-            else if (r.bytes != 0) std::cout << "; partial_elapsed_ms=" << r.elapsedMs;
+            if (r.complete)
+                std::cout << "; elapsed_ms=" << r.elapsedMs;
+            else if (r.bytes != 0)
+                std::cout << "; partial_elapsed_ms=" << r.elapsedMs;
+        }
+        if (completeHttp500) {
+            const bool receiveEnded =
+                r.reason == "Socket deadline exceeded" ||
+                r.reason == "HTTP response incomplete";
+
+            const char *classification = "Unknown";
+
+            if (!r.started) {
+                classification = "NOT RUN";
+            } else if (r.complete && r.trusted) {
+                classification =
+                    r.status == 500 && r.contentLengthVerified ? "Complete HTTP 500" : "Complete HTTP Response";
+            } else if (r.fullySent && receiveEnded) {
+                if (r.bytes == 0) {
+                    classification = "No Response";
+                } else if (!r.framedBytesReceived) {
+                    classification = "Incomplete Response";
+                }
+            }
+
+            std::cout << "; classification=" << classification
+                      << "; fully_sent="
+                      << (r.fullySent ? "YES" : "NO");
+            std::cout << "; Content-Length="
+                      << (!r.started ? "NOT RUN" : (r.contentLengthVerified && r.trusted ? "PASS" : "NOT VERIFIED"));
         }
         std::cout << '\n';
     };
-    report("/api/rooms", roomsReply);
-    report("/api/bookings", bookingsReply);
+    if (completeHttp500) {
+        std::cout << "Request 1 - Before HTTP 500\n";
+        report("/api/rooms", roomsReply);
+
+        std::cout << "Request 2 - Expected HTTP 500\n";
+        report("/api/bookings", http500Reply, "POST");
+
+        std::cout << "Request 3 - After HTTP 500\n";
+        report("/api/rooms", roomsAfter500Reply);
+    } else {
+        report("/api/rooms", roomsReply);
+        report("/api/bookings", bookingsReply);
+    }
 
     if (winsockStarted && WSACleanup() != 0) socketCleanupOk = false;
     std::cout << "Socket cleanup: " << (!winsockStarted ? "NOT RUN" : (socketCleanupOk ? "PASS" : "FAIL")) << '\n';
@@ -868,11 +1192,33 @@ int wmain(int argc, wchar_t* argv[])
     bool processExited = true;
 
     if (child.hProcess != nullptr) {
-        if (WaitForSingleObject(child.hProcess, 0)
-                != WAIT_OBJECT_0) {
+        const DWORD cleanupEntryState =
+            WaitForSingleObject(child.hProcess, 0);
 
+        if (completeHttp500) {
+            http500UnexpectedExit =
+                cleanupEntryState == WAIT_OBJECT_0;
+
+            http500AliveAtCleanup =
+                cleanupEntryState == WAIT_TIMEOUT;
+
+            std::cout << "Owned process before cleanup: "
+                      << (http500UnexpectedExit ? "FAIL" : (http500AliveAtCleanup ? "PASS" : "INCONCLUSIVE"))
+                      << '\n';
+        }
+
+        if (cleanupEntryState != WAIT_OBJECT_0) {
             if (!TerminateProcess(child.hProcess, 99)) {
                 processCleanupOk = false;
+
+                if (completeHttp500 &&
+                    WaitForSingleObject(child.hProcess, 0) == WAIT_OBJECT_0) {
+
+                    http500UnexpectedExit = true;
+
+                    std::cerr
+                        << "Unexpected process exit: FAIL\n";
+                }
             }
         }
 
@@ -882,6 +1228,33 @@ int wmain(int argc, wchar_t* argv[])
 
         if (processExited) {
             std::cout << "Owned child exit confirmed: PASS\n";
+            if (completeHttp500 &&
+                http500AliveAtCleanup &&
+                !http500UnexpectedExit) {
+
+                DWORD cleanupExitCode = 0;
+
+                if (!GetExitCodeProcess(
+                        child.hProcess, &cleanupExitCode)) {
+
+                    std::cerr
+                        << "Cleanup exit code: INCONCLUSIVE\n";
+                } else {
+                    http500CleanupExitCodeVerified =
+                        cleanupExitCode == 99;
+
+                    if (!http500CleanupExitCodeVerified) {
+                        http500UnexpectedExit = true;
+                    }
+
+                    std::cout
+                        << "Cleanup exit code: "
+                        << cleanupExitCode
+                        << "; expected=99; "
+                        << (http500CleanupExitCodeVerified ? "PASS" : "FAIL")
+                        << '\n';
+                }
+            }
         } else {
             std::cerr << "Owned child exit confirmation: FAIL\n";
             processCleanupOk = false;
@@ -916,13 +1289,87 @@ int wmain(int argc, wchar_t* argv[])
 
     if (!processExited) {
         std::cerr << "Database retained: process exit uncertain\n";
+        if (completeHttp500) {
+            const bool knownFailure =
+                http500UnexpectedExit ||
+                !socketCleanupOk ||
+                (roomsReply.complete &&
+                 roomsReply.trusted && !roomsReply.passed) ||
+                (http500Reply.complete &&
+                 http500Reply.trusted && !http500Reply.passed) ||
+                (roomsAfter500Reply.complete &&
+                 roomsAfter500Reply.trusted &&
+                 !roomsAfter500Reply.passed);
+
+            std::cerr << "RS09 Complete HTTP 500: "
+                      << (knownFailure ? "FAIL" : "INCONCLUSIVE")
+                      << '\n';
+        }
         if (ownedProcessExit) {
             std::cerr << "RS09 Owned Fixture Process Exit: "
                       << (exitVerdict == ExitVerdict::Fail ? "FAIL" : "INCONCLUSIVE") << '\n';
         }
         return 1;
     }
+    if (completeHttp500) {
+        if (http500SeededBooking && processExited &&
+            ownsDatabaseFiles) {
+            try {
+                SqliteBookingRepository reopened({(root / "booking.db").u8string(),
+                                                  2000ms,
+                                                  SqliteOpenMode::OpenExisting});
 
+                const auto result = reopened.snapshot();
+
+                const auto *snapshot =
+                    std::get_if<BookingSnapshot>(&result);
+
+                if (!snapshot) {
+                    std::cerr
+                        << "Post-test database snapshot: INCONCLUSIVE\n";
+                } else {
+                    std::cout << "Final booking count: "
+                              << snapshot->bookings.size() << '\n';
+
+                    if (snapshot->bookings.size() != 1) {
+                        http500DatabaseMismatch = true;
+                    } else {
+                        const auto &actual =
+                            snapshot->bookings.front();
+
+                        const auto &expected =
+                            *http500SeededBooking;
+
+                        http500DatabaseVerified =
+                            actual.id == expected.id &&
+                            actual.roomId == expected.roomId &&
+                            actual.interval.start ==
+                                expected.interval.start &&
+                            actual.interval.end ==
+                                expected.interval.end &&
+                            actual.syntheticLabel ==
+                                expected.syntheticLabel &&
+                            actual.createdAt == expected.createdAt &&
+                            actual.version == expected.version;
+
+                        http500DatabaseMismatch =
+                            !http500DatabaseVerified;
+                    }
+
+                    std::cout
+                        << "Post-test booking verification: "
+                        << (http500DatabaseVerified ? "PASS" : "FAIL")
+                        << '\n';
+                }
+            } catch (...) {
+                std::cerr
+                    << "Post-test database verification: INCONCLUSIVE\n";
+            }
+        } else {
+            std::cout
+                << "Post-test database verification: NOT RUN\n";
+        }
+    }
     if (ownsDatabaseFiles) {
         bool cleanupOk = true;
 
@@ -957,6 +1404,9 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!cleanupOk) {
             std::cerr << "Database file cleanup: FAIL\n";
+            if (completeHttp500) {
+                std::cerr << "RS09 Complete HTTP 500: FAIL\n";
+            }
             if (ownedProcessExit) std::cerr << "RS09 Owned Fixture Process Exit: FAIL\n";
             return 1;
         }
@@ -969,6 +1419,9 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!fs::remove(root, ec) || ec) {
             std::cerr << "Temporary directory cleanup: FAIL\n";
+            if (completeHttp500) {
+                std::cerr << "RS09 Complete HTTP 500: FAIL\n";
+            }
             if (ownedProcessExit) std::cerr << "RS09 Owned Fixture Process Exit: FAIL\n";
             return 1;
         }
@@ -977,13 +1430,74 @@ int wmain(int argc, wchar_t* argv[])
 
         if (ec || remains) {
             std::cerr << "Directory removal verification: FAIL\n";
+            if (completeHttp500) {
+                std::cerr << "RS09 Complete HTTP 500: FAIL\n";
+            }
             if (ownedProcessExit) std::cerr << "RS09 Owned Fixture Process Exit: FAIL\n";
             return 1;
         }
 
         std::cout << "Temporary directory cleanup: PASS\n";
     }
+    if (completeHttp500) {
+        const auto requestPassed = [](const RequestResult &r) {
+            return r.started &&
+                   r.sent &&
+                   r.fullySent &&
+                   r.framedBytesReceived &&
+                   r.complete &&
+                   r.trusted &&
+                   r.contentLengthVerified &&
+                   r.jsonMatches &&
+                   r.passed &&
+                   r.bytes <= 40960 &&
+                   r.elapsedMs <= 2000.0;
+        };
 
+        const auto knownHttpFailure = [](const RequestResult &r) {
+            return r.complete && r.trusted && !r.passed;
+        };
+
+        const bool passed =
+            readinessConfirmed &&
+            http500SeededBooking.has_value() &&
+            requestPassed(roomsReply) &&
+            requestPassed(http500Reply) &&
+            requestPassed(roomsAfter500Reply) &&
+            http500AliveBefore &&
+            http500AliveAfter &&
+            aliveBeforeCleanup &&
+            http500AliveAtCleanup &&
+            http500CleanupExitCodeVerified &&
+            !http500UnexpectedExit &&
+            http500DatabaseVerified &&
+            !http500DatabaseMismatch &&
+            socketCleanupOk &&
+            processCleanupOk &&
+            processExited &&
+            ownsDirectory &&
+            ownsDatabaseFiles;
+
+        if (passed) {
+            std::cout << "RS09 Complete HTTP 500: PASS\n";
+            return 0;
+        }
+
+        const bool failed =
+            http500UnexpectedExit ||
+            http500DatabaseMismatch ||
+            knownHttpFailure(roomsReply) ||
+            knownHttpFailure(http500Reply) ||
+            knownHttpFailure(roomsAfter500Reply) ||
+            !socketCleanupOk ||
+            !processCleanupOk;
+
+        std::cerr << "RS09 Complete HTTP 500: "
+                  << (failed ? "FAIL" : "INCONCLUSIVE")
+                  << '\n';
+
+        return 1;
+    }
     const bool healthyChecksPassed =
         readinessConfirmed && roomsReply.complete && roomsReply.trusted && roomsReply.passed &&
         bookingsReply.complete && bookingsReply.trusted && bookingsReply.passed &&

@@ -80,4 +80,13 @@ if(WIN32)
     )
 
     set_tests_properties(RS09_owned_process_exit PROPERTIES TIMEOUT 60)
+    # RS-09 Item 3 - Complete HTTP 500 Response
+    add_test(
+        NAME RS09_complete_http_500
+        COMMAND rs09_healthy_fixture
+            $<TARGET_FILE:BookingBackend>
+            --complete-http-500
+    )
+
+    set_tests_properties(RS09_complete_http_500 PROPERTIES TIMEOUT 60)
 endif()
