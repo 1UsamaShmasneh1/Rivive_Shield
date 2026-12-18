@@ -99,4 +99,14 @@ if(WIN32)
     )
 
     set_tests_properties(RS09_segmented_complete PROPERTIES TIMEOUT 60)
+
+    # RS-09 Item 5 - Incomplete HTTP Response
+    add_test(
+        NAME RS09_incomplete_response
+        COMMAND rs09_healthy_fixture
+            $<TARGET_FILE:BookingBackend>
+            --incomplete-response
+    )
+
+    set_tests_properties(RS09_incomplete_response PROPERTIES TIMEOUT 60)
 endif()

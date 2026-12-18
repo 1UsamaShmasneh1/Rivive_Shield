@@ -68,12 +68,12 @@ int wmain(int argc, wchar_t* argv[])
     bool http500DatabaseVerified = false;
     bool http500DatabaseMismatch = false;
     std::optional<Booking> http500SeededBooking;
-    bool segmentedInitialDbVerified = false;
-    bool segmentedEvidence = false;
-    bool segmentedKnownFailure = false;
-    bool segmentedAliveAtCleanup = false;
-    bool segmentedCleanupExitCodeVerified = false;
-    bool segmentedDbVerified = false;
+    bool relayInitialDbVerified = false;
+    bool relayEvidence = false;
+    bool relayKnownFailure = false;
+    bool relayAliveAtCleanup = false;
+    bool relayCleanupExitCodeVerified = false;
+    bool relayDbVerified = false;
 
     const char* databaseFiles[] = {
         "booking.db",
@@ -88,6 +88,12 @@ int wmain(int argc, wchar_t* argv[])
         argc == 3 && std::wstring_view(argv[2]) == L"--complete-http-500";
     const bool segmentedComplete =
         argc == 3 && std::wstring_view(argv[2]) == L"--segmented-complete";
+    const bool incompleteResponse =
+        argc == 3 && std::wstring_view(argv[2]) == L"--incomplete-response";
+    const bool relayMode = segmentedComplete || incompleteResponse;
+    const char* const relayLabel = incompleteResponse ? "Incomplete" : "Segmented";
+    const char* const relayTitle = incompleteResponse
+        ? "RS09 Incomplete Response" : "RS09 Segmented Complete";
     enum class ExitVerdict { NotRun, Pass, Fail, Inconclusive };
     ExitVerdict exitVerdict = ExitVerdict::NotRun;
     bool exitAttempted = false;
@@ -106,9 +112,9 @@ int wmain(int argc, wchar_t* argv[])
     };
 
     try {
-        if (argc != 2 && !ownedProcessExit && !completeHttp500 && !segmentedComplete) {
+        if (argc != 2 && !ownedProcessExit && !completeHttp500 && !relayMode) {
             std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe> "
-                         "[--owned-process-exit | --complete-http-500 | --segmented-complete]\n";
+                         "[--owned-process-exit | --complete-http-500 | --segmented-complete | --incomplete-response]\n";
             return 2;
         }
 
@@ -218,7 +224,7 @@ int wmain(int argc, wchar_t* argv[])
             }
 
             std::cout << "Initial booking count: 0 - PASS\n";
-            if (segmentedComplete) segmentedInitialDbVerified = true;
+            if (relayMode) relayInitialDbVerified = true;
 
             if (completeHttp500) {
                 const BookingRequest seedRequest{
@@ -703,12 +709,13 @@ int wmain(int argc, wchar_t* argv[])
                 lengthSeen && status != 204 && status != 304};
         };
 
-        // RS-09 Item 4: one in-process loopback relay, one request, one reply.
-        // No worker thread is needed: the client acknowledges the prefix by
-        // actually reading and parsing it before the relay can send the suffix.
+        // RS-09 Items 4 and 5: shared, in-process loopback relay, one request.
+        // Item 4 sends two batches; Item 5 withholds one byte and proves EOF.
+        // No worker thread is needed.
         const auto runSegmented = [&]() {
             struct Sockets {
                 bool& cleanupOk;
+                const char* label;
                 SOCKET listener = INVALID_SOCKET;
                 SOCKET client = INVALID_SOCKET;
                 SOCKET relayClient = INVALID_SOCKET;
@@ -722,11 +729,11 @@ int wmain(int argc, wchar_t* argv[])
                             if (closesocket(s) != 0) cleanupOk = false;
                         }
                     }
-                    std::cout << "Segmented relay socket cleanup: "
+                    std::cout << label << " relay socket cleanup: "
                               << (!hadSocket ? "NOT RUN" : (cleanupOk ? "PASS" : "FAIL"))
                               << '\n';
                 }
-            } sockets{socketCleanupOk};
+            } sockets{socketCleanupOk, relayLabel};
 
             const auto verifyProcess = [&]() {
                 BOOL inJob = FALSE;
@@ -1003,7 +1010,7 @@ int wmain(int argc, wchar_t* argv[])
             while (relayedRequest.size() < query.size())
                 receiveMore(sockets.relayClient, relayedRequest, query.size(), requestReceivedAt);
             if (relayedRequest != query) {
-                segmentedKnownFailure = true;
+                relayKnownFailure = true;
                 throw std::runtime_error("Segmented request bytes differ");
             }
             sendAll(sockets.upstream, relayedRequest);
@@ -1022,17 +1029,234 @@ int wmain(int argc, wchar_t* argv[])
                 // A complete, owned response with an unexpected status is FAIL.
                 if (!verifyProcess())
                     throw std::runtime_error("Segmented backend identity uncertain after response");
-                segmentedKnownFailure = true;
+                relayKnownFailure = true;
                 throw std::runtime_error("Segmented unexpected backend HTTP status");
             }
             if (!upstreamFrame->usesContentLength || upstreamFrame->bodyLength < 2)
-                throw std::runtime_error("Segmented body cannot be split into two nonempty parts");
+                throw std::runtime_error(incompleteResponse
+                    ? "Incomplete upstream body requires Content-Length of at least two bytes"
+                    : "Segmented body cannot be split into two nonempty parts");
 
             const auto cut = upstreamFrame->bodyStart + upstreamFrame->bodyLength / 2;
             std::cout << "Upstream complete reply bytes=" << upstreamWire.size()
                       << "; HTTP=" << upstreamFrame->status
                       << "; Content-Length=" << upstreamFrame->bodyLength
                       << "; upstream_received_ms=" << elapsed(upstreamAt) << '\n';
+
+            if (incompleteResponse) {
+                // The upstream response must be valid independently of what the
+                // relay will forward. Never parse the truncated body as JSON.
+                const auto bodyBegin = upstreamWire.begin() +
+                    static_cast<std::ptrdiff_t>(upstreamFrame->bodyStart);
+                const bool rawNul = std::find(upstreamWire.begin(), upstreamWire.end(), '\0') !=
+                    upstreamWire.end();
+                const auto body = rawNul
+                    ? nlohmann::json(nlohmann::json::value_t::discarded)
+                    : nlohmann::json::parse(bodyBegin, upstreamWire.end(), nullptr, false);
+                const auto expected = nlohmann::json::parse(
+                    R"({"rooms":[{"id":"room-01","name":"Room 1"}]})");
+                const bool jsonOk = !body.is_discarded() && body == expected;
+                std::cout << "Incomplete upstream verification: "
+                          << (jsonOk ? "PASS" : "FAIL")
+                          << "; HTTP=" << upstreamFrame->status
+                          << "; response_bytes=" << upstreamWire.size()
+                          << "; Content-Length=" << upstreamFrame->bodyLength
+                          << "; received_body_bytes=" << upstreamWire.size() - upstreamFrame->bodyStart
+                          << "; completed_responses=" << upstreamComplete
+                          << "; JSON=" << (jsonOk ? "PASS" : "FAIL") << '\n';
+                if (!jsonOk) {
+                    relayKnownFailure = true;
+                    throw std::runtime_error("Incomplete upstream JSON or raw NUL mismatch");
+                }
+
+                // Keep the exact upstream headers, including Content-Length.
+                // Withhold only the last byte; send an orderly half-close.
+                const std::size_t forwardedSize = upstreamWire.size() - 1;
+                const auto forwardStart = Clock::now();
+                sendAll(sockets.relayClient, std::string_view(upstreamWire).substr(0, forwardedSize));
+                const auto forwardEnd = Clock::now();
+                std::cout << "Incomplete relay forwarding: sent_bytes=" << forwardedSize
+                          << "; withheld_bytes=" << upstreamWire.size() - forwardedSize
+                          << "; send_start_ms=" << elapsed(forwardStart)
+                          << "; send_end_ms=" << elapsed(forwardEnd) << '\n';
+                if (shutdown(sockets.relayClient, SD_SEND) != 0)
+                    throw std::runtime_error("Incomplete relay shutdown SD_SEND failed");
+                const auto shutdownAt = Clock::now();
+                if (shutdownAt > deadline)
+                    throw std::runtime_error("Incomplete relay shutdown exceeded deadline");
+                std::cout << "Incomplete relay shutdown: PASS; mode=SD_SEND; shutdown_ms="
+                          << elapsed(shutdownAt) << '\n';
+
+                std::string clientWire;
+                std::optional<ReplyFrame> clientFrame;
+                unsigned clientComplete = 0;
+                bool upstreamClosed = false;
+                bool clientClosed = false;
+                bool sawClientBytes = false;
+                Clock::time_point lastByteAt{}, eofAt{};
+                const auto reportClient = [&](const char* classification, const char* eof) {
+                    std::cout << "Incomplete client HTTP=";
+                    if (clientFrame) std::cout << clientFrame->status;
+                    else std::cout << "UNKNOWN";
+                    std::cout << "; response_bytes=" << clientWire.size();
+                    if (clientFrame) {
+                        const auto receivedBody = clientWire.size() - clientFrame->bodyStart;
+                        std::cout << "; Content-Length=" << clientFrame->bodyLength
+                                  << "; received_body_bytes=" << receivedBody
+                                  << "; missing_body_bytes=";
+                        if (receivedBody <= clientFrame->bodyLength)
+                            std::cout << clientFrame->bodyLength - receivedBody;
+                        else
+                            std::cout << "EXTRA";
+                    } else {
+                        std::cout << "; Content-Length=UNKNOWN; received_body_bytes=UNKNOWN"
+                                     "; missing_body_bytes=UNKNOWN";
+                    }
+                    std::cout << "; last_byte_ms=";
+                    if (sawClientBytes) std::cout << elapsed(lastByteAt);
+                    else std::cout << "NOT OBSERVED";
+                    std::cout << "; eof_ms=";
+                    if (clientClosed) std::cout << elapsed(eofAt);
+                    else std::cout << "NOT OBSERVED";
+                    std::cout << "; completed_responses=" << clientComplete
+                              << "; EOF=" << eof << "; classification=" << classification
+                              << "; diagnosis=Unknown/INCONCLUSIVE; JSON=NOT VERIFIED\n";
+                };
+
+                // Observe both streams using the same original deadline. A
+                // readable socket still requires recv(): EOF is specifically
+                // a zero return with positive capacity, not SOCKET_ERROR.
+                // Allow the already-framed upstream response to stay open.
+                while (!clientClosed || !upstreamClosed) {
+                    const auto now = Clock::now();
+                    if (now >= deadline) {
+                        if (!clientClosed) {
+                            reportClient("Unknown", "NOT OBSERVED");
+                            throw std::runtime_error("Incomplete client EOF not observed before deadline");
+                        }
+                        break;
+                    }
+                    fd_set available, errors;
+                    FD_ZERO(&available);
+                    FD_ZERO(&errors);
+                    if (!clientClosed) {
+                        FD_SET(sockets.client, &available);
+                        FD_SET(sockets.client, &errors);
+                    }
+                    if (!upstreamClosed) {
+                        FD_SET(sockets.upstream, &available);
+                        FD_SET(sockets.upstream, &errors);
+                    }
+                    auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        deadline - now).count();
+                    if (us < 1) us = 1;
+                    timeval timeout{};
+                    timeout.tv_sec = static_cast<long>(us / 1000000);
+                    timeout.tv_usec = static_cast<long>(us % 1000000);
+                    const int rc = select(0, &available, nullptr, &errors, &timeout);
+                    if (rc == SOCKET_ERROR)
+                        throw std::runtime_error("Incomplete stream observation select failed");
+                    if (rc == 0) continue;
+
+                    if (!clientClosed &&
+                        (FD_ISSET(sockets.client, &available) || FD_ISSET(sockets.client, &errors))) {
+                        char block[4096];
+                        // Read at least one byte even at the cap to distinguish
+                        // overflow from genuine EOF. Never use a zero-length recv.
+                        const auto allowance = maxResponseBytes - clientWire.size() + 1;
+                        const int capacity = static_cast<int>((std::min)(sizeof(block), allowance));
+                        const int n = recv(sockets.client, block, capacity, 0);
+                        const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                        const auto at = Clock::now();
+                        if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK &&
+                            !FD_ISSET(sockets.client, &errors)) {
+                            // Retry readiness within the same deadline.
+                        } else if (n == SOCKET_ERROR || n < 0) {
+                            reportClient("Unknown", "NOT OBSERVED");
+                            std::cerr << "Incomplete client receive error: WSA=" << error << '\n';
+                            throw std::runtime_error("Incomplete client socket receive failed (not EOF)");
+                        } else if (FD_ISSET(sockets.client, &errors)) {
+                            reportClient("Unknown", "NOT OBSERVED");
+                            throw std::runtime_error("Incomplete client socket readiness error (not EOF)");
+                        } else if (at > deadline) {
+                            reportClient("Unknown", "NOT VERIFIED");
+                            throw std::runtime_error("Incomplete client receive or EOF exceeded deadline");
+                        } else if (n == 0) {
+                            clientClosed = true;
+                            eofAt = at;
+                        } else {
+                            clientWire.append(block, static_cast<std::size_t>(n));
+                            sawClientBytes = true;
+                            lastByteAt = at;
+                            if (clientWire.size() > maxResponseBytes)
+                                throw std::runtime_error("Incomplete client response size limit exceeded");
+                            clientComplete = updateFrame(clientWire, clientFrame);
+                        }
+                    }
+
+                    if (!upstreamClosed &&
+                        (FD_ISSET(sockets.upstream, &available) || FD_ISSET(sockets.upstream, &errors))) {
+                        char extra{};
+                        const int n = recv(sockets.upstream, &extra, 1, 0);
+                        const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                        const auto at = Clock::now();
+                        if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK &&
+                            !FD_ISSET(sockets.upstream, &errors)) {
+                            continue;
+                        }
+                        if (n == SOCKET_ERROR || n < 0 || FD_ISSET(sockets.upstream, &errors))
+                            throw std::runtime_error("Incomplete upstream observation socket error");
+                        if (n == 0) {
+                            upstreamClosed = true;
+                        } else {
+                            std::cerr << "Incomplete unexpected upstream extra byte; observation_ms="
+                                      << elapsed(at) << '\n';
+                            throw std::runtime_error(at > deadline
+                                ? "Incomplete upstream extra-byte timing uncertain at deadline"
+                                : "Incomplete unexpected upstream extra HTTP bytes");
+                        }
+                    }
+                }
+                std::cout << "Incomplete upstream extra-byte observation: PASS; observation_end_ms="
+                          << elapsed(Clock::now()) << "; upstream_EOF="
+                          << (upstreamClosed ? "OBSERVED" : "NOT REQUIRED") << '\n';
+
+                if (!clientFrame || !sawClientBytes || !clientClosed) {
+                    reportClient("Unknown", clientClosed ? "OBSERVED" : "NOT OBSERVED");
+                    throw std::runtime_error("Incomplete client framing or EOF evidence missing");
+                }
+                const auto bodyReceived = clientWire.size() - clientFrame->bodyStart;
+                const auto missing = clientFrame->bodyLength - bodyReceived;
+                const bool sameFraming = clientFrame->status == 200 &&
+                    clientFrame->usesContentLength &&
+                    clientFrame->bodyStart == upstreamFrame->bodyStart &&
+                    clientFrame->bodyLength == upstreamFrame->bodyLength;
+                const bool samePrefix = clientWire.size() <= upstreamWire.size() &&
+                    upstreamWire.compare(0, clientWire.size(), clientWire) == 0;
+                reportClient(clientComplete == 0 ? "Incomplete" : "Complete",
+                             "OBSERVED");
+                std::cout << "Incomplete client prefix identity: "
+                          << (samePrefix && sameFraming ? "PASS" : "FAIL") << '\n';
+                if (clientComplete != 0 || missing != 1) {
+                    relayKnownFailure = true;
+                    throw std::runtime_error("Incomplete client expected exactly one missing body byte and zero completed responses");
+                }
+                if (!sameFraming || !samePrefix ||
+                    clientWire.size() != upstreamWire.size() - 1) {
+                    relayKnownFailure = true;
+                    throw std::runtime_error("Incomplete client prefix content or framing mismatch");
+                }
+                if (forwardStart > forwardEnd || forwardEnd > shutdownAt ||
+                    shutdownAt > lastByteAt || lastByteAt > eofAt || eofAt > deadline)
+                    throw std::runtime_error("Incomplete client event order or deadline not proven");
+                if (!verifyProcess())
+                    throw std::runtime_error("Incomplete backend identity uncertain after EOF");
+                std::cout << "Owned backend after reply: PASS; PID=" << child.dwProcessId
+                          << "; listener_port=" << port << '\n';
+                relayEvidence = true;
+                return;
+            }
+
 
             bool upstreamClosed = false;
             bool clientClosed = false;
@@ -1115,7 +1339,7 @@ int wmain(int argc, wchar_t* argv[])
                 clientFrame->bodyLength != upstreamFrame->bodyLength)
                 throw std::runtime_error("Segmented separation not proven by client parser");
             if (clientWire != upstreamWire.substr(0, cut)) {
-                segmentedKnownFailure = true;
+                relayKnownFailure = true;
                 throw std::runtime_error("Segmented client prefix content mismatch");
             }
 
@@ -1192,10 +1416,10 @@ int wmain(int argc, wchar_t* argv[])
                       << "; elapsed_ms=" << elapsed(completedAt)
                       << "; completed_responses=" << clientComplete << '\n';
             if (!sameWire || !jsonOk || clientFrame->status != 200) {
-                segmentedKnownFailure = true;
+                relayKnownFailure = true;
                 throw std::runtime_error("Segmented complete response content mismatch");
             }
-            segmentedEvidence = true;
+            relayEvidence = true;
         };
 
         const auto request = [&](const char *route,
@@ -1406,7 +1630,7 @@ int wmain(int argc, wchar_t* argv[])
             }
         };
 
-        if (segmentedComplete) {
+        if (relayMode) {
             runSegmented();
         } else {
             request("/api/rooms", nlohmann::json::parse(R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"), roomsReply);
@@ -1480,7 +1704,7 @@ int wmain(int argc, wchar_t* argv[])
                         roomsAfter500Reply);
                 }
             }
-        } else if (!segmentedComplete) {
+        } else if (!relayMode) {
             if (roomsReply.complete &&
                 roomsReply.trusted &&
                 socketCleanupOk) {
@@ -1676,10 +1900,10 @@ int wmain(int argc, wchar_t* argv[])
         }
         std::cout << '\n';
     };
-    if (segmentedComplete) {
-        std::cout << "Segmented evidence before process cleanup: "
-                  << (segmentedEvidence ? "PASS" :
-                      (segmentedKnownFailure ? "FAIL" : "INCONCLUSIVE")) << '\n';
+    if (relayMode) {
+        std::cout << relayLabel << " evidence before process cleanup: "
+                  << (relayEvidence ? "PASS" :
+                      (relayKnownFailure ? "FAIL" : "INCONCLUSIVE")) << '\n';
     } else if (completeHttp500) {
         std::cout << "Request 1 - Before HTTP 500\n";
         report("/api/rooms", roomsReply);
@@ -1707,11 +1931,16 @@ int wmain(int argc, wchar_t* argv[])
         const DWORD cleanupEntryState =
             WaitForSingleObject(child.hProcess, 0);
 
-        if (segmentedComplete) {
-            segmentedAliveAtCleanup = cleanupEntryState == WAIT_TIMEOUT;
-            if (cleanupEntryState == WAIT_OBJECT_0) segmentedKnownFailure = true;
-            std::cout << "Segmented owned process before cleanup: "
-                      << (segmentedAliveAtCleanup ? "PASS" :
+        if (relayMode) {
+            relayAliveAtCleanup = cleanupEntryState == WAIT_TIMEOUT;
+            if (incompleteResponse && relayAliveAtCleanup) {
+                BOOL inJob = FALSE;
+                relayAliveAtCleanup = GetProcessId(child.hProcess) == child.dwProcessId &&
+                    job != nullptr && IsProcessInJob(child.hProcess, job, &inJob) && inJob;
+            }
+            if (cleanupEntryState == WAIT_OBJECT_0) relayKnownFailure = true;
+            std::cout << relayLabel << " owned process before cleanup: "
+                      << (relayAliveAtCleanup ? "PASS" :
                           (cleanupEntryState == WAIT_OBJECT_0 ? "FAIL" : "INCONCLUSIVE"))
                       << '\n';
         }
@@ -1749,16 +1978,16 @@ int wmain(int argc, wchar_t* argv[])
 
         if (processExited) {
             std::cout << "Owned child exit confirmed: PASS\n";
-            if (segmentedComplete && segmentedAliveAtCleanup) {
+            if (relayMode && relayAliveAtCleanup) {
                 DWORD cleanupExitCode = 0;
                 if (GetExitCodeProcess(child.hProcess, &cleanupExitCode)) {
-                    segmentedCleanupExitCodeVerified = cleanupExitCode == 99;
-                    if (!segmentedCleanupExitCodeVerified) segmentedKnownFailure = true;
-                    std::cout << "Segmented cleanup exit code: " << cleanupExitCode
+                    relayCleanupExitCodeVerified = cleanupExitCode == 99;
+                    if (!relayCleanupExitCodeVerified) relayKnownFailure = true;
+                    std::cout << relayLabel << " cleanup exit code: " << cleanupExitCode
                               << "; expected=99; "
-                              << (segmentedCleanupExitCodeVerified ? "PASS" : "FAIL") << '\n';
+                              << (relayCleanupExitCodeVerified ? "PASS" : "FAIL") << '\n';
                 } else {
-                    std::cerr << "Segmented cleanup exit code: INCONCLUSIVE\n";
+                    std::cerr << relayLabel << " cleanup exit code: INCONCLUSIVE\n";
                 }
             }
             if (completeHttp500 &&
@@ -1822,9 +2051,9 @@ int wmain(int argc, wchar_t* argv[])
 
     if (!processExited) {
         std::cerr << "Database retained: process exit uncertain\n";
-        if (segmentedComplete) {
-            std::cerr << "RS09 Segmented Complete: "
-                      << (segmentedKnownFailure || !socketCleanupOk ? "FAIL" : "INCONCLUSIVE")
+        if (relayMode) {
+            std::cerr << relayTitle << ": "
+                      << (relayKnownFailure || !socketCleanupOk ? "FAIL" : "INCONCLUSIVE")
                       << '\n';
         }
         if (completeHttp500) {
@@ -1908,8 +2137,8 @@ int wmain(int argc, wchar_t* argv[])
                 << "Post-test database verification: NOT RUN\n";
         }
     }
-    if (segmentedComplete) {
-        if (segmentedInitialDbVerified && processExited && ownsDatabaseFiles) {
+    if (relayMode) {
+        if (relayInitialDbVerified && processExited && ownsDatabaseFiles) {
             try {
                 SqliteBookingRepository reopened({(root / "booking.db").u8string(),
                                                   2000ms, SqliteOpenMode::OpenExisting});
@@ -1921,22 +2150,22 @@ int wmain(int argc, wchar_t* argv[])
                     rooms->front().id == "room-01" && rooms->front().name == "Room 1";
                 const bool bookingsMatch = snapshot && snapshot->bookings.empty();
                 if ((rooms && !roomsMatch) || (snapshot && !bookingsMatch))
-                    segmentedKnownFailure = true;
-                segmentedDbVerified = roomsMatch && bookingsMatch;
+                    relayKnownFailure = true;
+                relayDbVerified = roomsMatch && bookingsMatch;
                 if (rooms) std::cout << "Final room count: " << rooms->size() << '\n';
                 if (snapshot) std::cout << "Final booking count: "
                                         << snapshot->bookings.size() << '\n';
-                std::cout << "Segmented post-test room verification: "
+                std::cout << relayLabel << " post-test room verification: "
                           << (!rooms ? "INCONCLUSIVE" : (roomsMatch ? "PASS" : "FAIL"))
                           << '\n';
-                std::cout << "Segmented post-test booking verification: "
+                std::cout << relayLabel << " post-test booking verification: "
                           << (!snapshot ? "INCONCLUSIVE" : (bookingsMatch ? "PASS" : "FAIL"))
                           << '\n';
             } catch (...) {
-                std::cerr << "Segmented post-test database verification: INCONCLUSIVE\n";
+                std::cerr << relayLabel << " post-test database verification: INCONCLUSIVE\n";
             }
         } else {
-            std::cout << "Segmented post-test database verification: NOT RUN\n";
+            std::cout << relayLabel << " post-test database verification: NOT RUN\n";
         }
     }
     if (ownsDatabaseFiles) {
@@ -1973,7 +2202,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!cleanupOk) {
             std::cerr << "Database file cleanup: FAIL\n";
-            if (segmentedComplete) std::cerr << "RS09 Segmented Complete: FAIL\n";
+            if (relayMode) std::cerr << relayTitle << ": FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
             }
@@ -1989,7 +2218,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!fs::remove(root, ec) || ec) {
             std::cerr << "Temporary directory cleanup: FAIL\n";
-            if (segmentedComplete) std::cerr << "RS09 Segmented Complete: FAIL\n";
+            if (relayMode) std::cerr << relayTitle << ": FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
             }
@@ -2001,7 +2230,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (ec || remains) {
             std::cerr << "Directory removal verification: FAIL\n";
-            if (segmentedComplete) std::cerr << "RS09 Segmented Complete: FAIL\n";
+            if (relayMode) std::cerr << relayTitle << ": FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
             }
@@ -2011,14 +2240,14 @@ int wmain(int argc, wchar_t* argv[])
 
         std::cout << "Temporary directory cleanup: PASS\n";
     }
-    if (segmentedComplete) {
-        const bool passed = readinessConfirmed && segmentedInitialDbVerified &&
-            segmentedEvidence && !segmentedKnownFailure && aliveBeforeCleanup &&
-            segmentedAliveAtCleanup && segmentedCleanupExitCodeVerified &&
-            segmentedDbVerified && socketCleanupOk && processCleanupOk &&
+    if (relayMode) {
+        const bool passed = readinessConfirmed && relayInitialDbVerified &&
+            relayEvidence && !relayKnownFailure && aliveBeforeCleanup &&
+            relayAliveAtCleanup && relayCleanupExitCodeVerified &&
+            relayDbVerified && socketCleanupOk && processCleanupOk &&
             processExited && ownsDirectory && ownsDatabaseFiles;
-        const bool failed = segmentedKnownFailure || !socketCleanupOk || !processCleanupOk;
-        std::cout << "RS09 Segmented Complete: "
+        const bool failed = relayKnownFailure || !socketCleanupOk || !processCleanupOk;
+        std::cout << relayTitle << ": "
                   << (passed ? "PASS" : (failed ? "FAIL" : "INCONCLUSIVE")) << '\n';
         return passed ? 0 : 1;
     }
