@@ -79,11 +79,19 @@ Status PlanPolicy::validate(const RepairPlan& plan, const Incident& incident, Ut
 
         const auto& confirmation = incident.evidence[incident.evidence.size() - 2];
         const auto& audit = incident.evidence.back();
-        // A historical stop cannot cite the later exit or database result.
-        for (const auto& id : previous.evidenceRefs) {
-            if (id == confirmation.id || id == audit.id || !ids.count(id))
-                return stale;
-        }
+        // Recheck the original stop proposal, not just the existence of its
+        // references. The evidence prefix must support the exact owned running
+        // generation, distinct reliable HTTP responses and original proposal
+        // timeline. The two later records must never justify the earlier stop.
+        // Use the historical approval time so an otherwise valid expired stop
+        // plan is not rejected merely because the separate start is later.
+        auto stopHistory = incident;
+        stopHistory.status = IncidentStatus::Diagnosing;
+        stopHistory.plans.pop_back();
+        stopHistory.evidence.resize(stopHistory.evidence.size() - 2);
+        const auto priorProof = validate(previous, stopHistory, decision.decidedAt);
+        if (const auto* error = std::get_if<Error>(&priorProof))
+            return *error;
         const auto* stopped = std::get_if<ProcessObservation>(&confirmation.observation);
         const auto* db = std::get_if<DatabaseCheck>(&audit.observation);
         if (plan.evidenceRefs.size() != 2 || plan.evidenceRefs[0] != confirmation.id ||
@@ -210,9 +218,14 @@ Status PlanPolicy::revalidate(const RepairPlan& plan, const Approval& approval, 
             return Error{ErrorCode::Stale, "Diagnosis no longer matches the plan."};
     }
 
-    // Recheck the proposal against all current evidence. Remove only the
-    // candidate and its own decision from a private copy of the history.
+    // PlanReady/StartPlanReady advance the incident revision once. Undo that
+    // proposal transition in the private validation view, so a prior approval
+    // cannot become eligible just because the new plan advanced the revision.
+    // The fresh approval above remains bound to the current stored revision.
+    if (incident.revision <= 1)
+        return denied;
     auto history = incident;
+    --history.revision;
     history.plans.pop_back();
     if (prepared)
         history.approvals.pop_back();

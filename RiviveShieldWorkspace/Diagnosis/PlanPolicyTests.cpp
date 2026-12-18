@@ -291,6 +291,61 @@ int main() {
         check(name, policy.validate(start, history, now()), false);
         check(name, policy.revalidate(start, fresh, awaiting(history, start), confirmed, now()), false);
     };
+    // Review 18 Dec: a new start decision must not rehabilitate a stop approval
+    // bound to the revision at which StartPlanReady is being proposed (D1).
+    const auto rejectPreparedStart = [&](const char* name, const auto& change) {
+        auto history = preparedStart;
+        change(history);
+        check(name, policy.revalidate(start, fresh, history, confirmed, now()), false);
+    };
+    rejectPreparedStart("D1 prepared start with inconsistent stop revision", [&](auto& i) {
+        i.approvals.front().incidentRevision = reviewed.revision;
+    });
+    rejectStart("D1 stop approval bound to start proposal revision", [](auto& i) {
+        i.approvals.back().incidentRevision = i.revision;
+    });
+    // B1-B4: retain the original stop proof, even with valid post-stop evidence
+    // and a separate current start approval.
+    rejectStart("B1 historical process generation", [](auto& i) {
+        ++std::get<ProcessObservation>(i.evidence[1].observation).identity.generation;
+    });
+    rejectStart("B2 duplicate historical reference", [](auto& i) {
+        i.plans.back().evidenceRefs.back() = i.plans.back().evidenceRefs[1];
+    });
+    rejectStart("B3 historical capture uncertain", [](auto& i) {
+        std::get<HttpObservation>(i.evidence[2].observation).captureUncertain = true;
+    });
+    rejectStart("B4 historical response after stop approval", [&](auto& i) {
+        auto& e = i.evidence[2];
+        e.observedAt = yes.decidedAt + 1ms;
+        std::get<HttpObservation>(e.observation).observedAt = e.observedAt;
+    });
+    rejectStart("historical ownership snapshot has wrong generation", [](auto& i) {
+        ++std::get<HttpObservation>(i.evidence[2].observation).ownerSnapshot->expectedTarget->generation;
+    });
+    rejectStart("historical response after proposal but before stop approval", [&](auto& i) {
+        auto& e = i.evidence[2];
+        e.observedAt = stop.createdAt + 1ms;
+        std::get<HttpObservation>(e.observation).observedAt = e.observedAt;
+    });
+    rejectStart("historical ownership snapshot captured after stop proposal", [&](auto& i) {
+        std::get<HttpObservation>(i.evidence[2].observation).ownerSnapshot->queryFinishedAt =
+            stop.createdAt + 1ms;
+    });
+    rejectPreparedStart("B1 prepared start with wrong historical generation", [](auto& i) {
+        ++std::get<ProcessObservation>(i.evidence[1].observation).identity.generation;
+    });
+    rejectPreparedStart("B2 prepared start with duplicate historical reference", [](auto& i) {
+        i.plans.front().evidenceRefs.back() = i.plans.front().evidenceRefs[1];
+    });
+    rejectPreparedStart("B3 prepared start with uncertain historical capture", [](auto& i) {
+        std::get<HttpObservation>(i.evidence[2].observation).captureUncertain = true;
+    });
+    rejectPreparedStart("B4 prepared start with late historical response", [&](auto& i) {
+        auto& e = i.evidence[2];
+        e.observedAt = yes.decidedAt + 1ms;
+        std::get<HttpObservation>(e.observation).observedAt = e.observedAt;
+    });
     rejectStart("ambiguous stop", [&](auto& i) { i.plans.push_back(stop); });
     rejectStart("ambiguous stop approval", [&](auto& i) { i.approvals.push_back(yes); });
     rejectStart("unknown origin", [](auto& i) { i.kind = IncidentKind::Unknown; });
