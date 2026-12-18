@@ -68,6 +68,12 @@ int wmain(int argc, wchar_t* argv[])
     bool http500DatabaseVerified = false;
     bool http500DatabaseMismatch = false;
     std::optional<Booking> http500SeededBooking;
+    bool segmentedInitialDbVerified = false;
+    bool segmentedEvidence = false;
+    bool segmentedKnownFailure = false;
+    bool segmentedAliveAtCleanup = false;
+    bool segmentedCleanupExitCodeVerified = false;
+    bool segmentedDbVerified = false;
 
     const char* databaseFiles[] = {
         "booking.db",
@@ -80,6 +86,8 @@ int wmain(int argc, wchar_t* argv[])
         argc == 3 && std::wstring_view(argv[2]) == L"--owned-process-exit";
     const bool completeHttp500 =
         argc == 3 && std::wstring_view(argv[2]) == L"--complete-http-500";
+    const bool segmentedComplete =
+        argc == 3 && std::wstring_view(argv[2]) == L"--segmented-complete";
     enum class ExitVerdict { NotRun, Pass, Fail, Inconclusive };
     ExitVerdict exitVerdict = ExitVerdict::NotRun;
     bool exitAttempted = false;
@@ -98,9 +106,9 @@ int wmain(int argc, wchar_t* argv[])
     };
 
     try {
-        if (argc != 2 && !ownedProcessExit && !completeHttp500) {
+        if (argc != 2 && !ownedProcessExit && !completeHttp500 && !segmentedComplete) {
             std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe> "
-                         "[--owned-process-exit | --complete-http-500]\n";
+                         "[--owned-process-exit | --complete-http-500 | --segmented-complete]\n";
             return 2;
         }
 
@@ -210,6 +218,7 @@ int wmain(int argc, wchar_t* argv[])
             }
 
             std::cout << "Initial booking count: 0 - PASS\n";
+            if (segmentedComplete) segmentedInitialDbVerified = true;
 
             if (completeHttp500) {
                 const BookingRequest seedRequest{
@@ -694,6 +703,501 @@ int wmain(int argc, wchar_t* argv[])
                 lengthSeen && status != 204 && status != 304};
         };
 
+        // RS-09 Item 4: one in-process loopback relay, one request, one reply.
+        // No worker thread is needed: the client acknowledges the prefix by
+        // actually reading and parsing it before the relay can send the suffix.
+        const auto runSegmented = [&]() {
+            struct Sockets {
+                bool& cleanupOk;
+                SOCKET listener = INVALID_SOCKET;
+                SOCKET client = INVALID_SOCKET;
+                SOCKET relayClient = INVALID_SOCKET;
+                SOCKET upstream = INVALID_SOCKET;
+
+                ~Sockets() {
+                    bool hadSocket = false;
+                    for (SOCKET s : {upstream, relayClient, client, listener}) {
+                        if (s != INVALID_SOCKET) {
+                            hadSocket = true;
+                            if (closesocket(s) != 0) cleanupOk = false;
+                        }
+                    }
+                    std::cout << "Segmented relay socket cleanup: "
+                              << (!hadSocket ? "NOT RUN" : (cleanupOk ? "PASS" : "FAIL"))
+                              << '\n';
+                }
+            } sockets{socketCleanupOk};
+
+            const auto verifyProcess = [&]() {
+                BOOL inJob = FALSE;
+                return WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT &&
+                    GetProcessId(child.hProcess) == child.dwProcessId &&
+                    job != nullptr &&
+                    IsProcessInJob(child.hProcess, job, &inJob) &&
+                    inJob && ownsListener();
+            };
+            if (!verifyProcess())
+                throw std::runtime_error("Segmented backend process identity uncertain");
+
+            const auto nonblocking = [](SOCKET s) {
+                u_long enabled = 1;
+                if (ioctlsocket(s, FIONBIO, &enabled) != 0)
+                    throw std::runtime_error("Segmented nonblocking socket setup failed");
+            };
+            const auto openSocket = [&](SOCKET& slot) {
+                slot = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                if (slot == INVALID_SOCKET)
+                    throw std::runtime_error("Segmented socket creation failed");
+                nonblocking(slot);
+            };
+
+            openSocket(sockets.listener);
+            const BOOL exclusive = TRUE;
+            if (setsockopt(sockets.listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                           reinterpret_cast<const char*>(&exclusive),
+                           sizeof(exclusive)) != 0)
+                throw std::runtime_error("Segmented relay exclusive bind setup failed");
+            sockaddr_in relayAddress{};
+            relayAddress.sin_family = AF_INET;
+            relayAddress.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            relayAddress.sin_port = 0;
+            int length = sizeof(relayAddress);
+            if (bind(sockets.listener, reinterpret_cast<const sockaddr*>(&relayAddress),
+                     sizeof(relayAddress)) != 0 ||
+                getsockname(sockets.listener, reinterpret_cast<sockaddr*>(&relayAddress),
+                            &length) != 0 ||
+                relayAddress.sin_port == 0 || relayAddress.sin_port == address.sin_port ||
+                relayAddress.sin_family != AF_INET ||
+                relayAddress.sin_addr.s_addr != address.sin_addr.s_addr ||
+                listen(sockets.listener, 1) != 0)
+                throw std::runtime_error("Segmented relay listener setup failed");
+
+            const DWORD fixturePid = GetCurrentProcessId();
+            const auto setupDeadline = Clock::now() + 5s;
+            const auto connectTo = [&](SOCKET& slot, const sockaddr_in& destination) {
+                openSocket(slot);
+                if (connect(slot, reinterpret_cast<const sockaddr*>(&destination),
+                            sizeof(destination)) == SOCKET_ERROR) {
+                    if (WSAGetLastError() != WSAEWOULDBLOCK)
+                        throw std::runtime_error("Segmented connect failed");
+                    waitSocket(slot, true, setupDeadline);
+                    int error = 0;
+                    int size = sizeof(error);
+                    if (getsockopt(slot, SOL_SOCKET, SO_ERROR,
+                                   reinterpret_cast<char*>(&error), &size) != 0 || error != 0)
+                        throw std::runtime_error("Segmented connect failed");
+                }
+                if (Clock::now() > setupDeadline)
+                    throw std::runtime_error("Segmented connection setup deadline exceeded");
+            };
+
+            connectTo(sockets.client, relayAddress);
+            while (sockets.relayClient == INVALID_SOCKET) {
+                waitSocket(sockets.listener, false, setupDeadline);
+                sockets.relayClient = accept(sockets.listener, nullptr, nullptr);
+                if (sockets.relayClient == INVALID_SOCKET &&
+                    WSAGetLastError() != WSAEWOULDBLOCK)
+                    throw std::runtime_error("Segmented relay accept failed");
+            }
+            nonblocking(sockets.relayClient);
+            connectTo(sockets.upstream, address);
+
+            const auto endpoint = [&](SOCKET s, bool peer) {
+                sockaddr_in result{};
+                int size = sizeof(result);
+                const int rc = peer
+                    ? getpeername(s, reinterpret_cast<sockaddr*>(&result), &size)
+                    : getsockname(s, reinterpret_cast<sockaddr*>(&result), &size);
+                if (rc != 0 || size != sizeof(result) ||
+                    result.sin_family != AF_INET ||
+                    result.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+                    result.sin_port == 0)
+                    throw std::runtime_error("Segmented endpoint identity uncertain");
+                return result;
+            };
+            const auto sameEndpoint = [](const sockaddr_in& a, const sockaddr_in& b) {
+                return a.sin_family == b.sin_family &&
+                    a.sin_addr.s_addr == b.sin_addr.s_addr &&
+                    a.sin_port == b.sin_port;
+            };
+            const auto clientLocal = endpoint(sockets.client, false);
+            const auto clientPeer = endpoint(sockets.client, true);
+            const auto relayLocal = endpoint(sockets.relayClient, false);
+            const auto relayPeer = endpoint(sockets.relayClient, true);
+            const auto upstreamLocal = endpoint(sockets.upstream, false);
+            const auto upstreamPeer = endpoint(sockets.upstream, true);
+            if (!sameEndpoint(clientPeer, relayAddress) ||
+                !sameEndpoint(relayLocal, relayAddress) ||
+                !sameEndpoint(relayPeer, clientLocal) ||
+                !sameEndpoint(upstreamPeer, address))
+                throw std::runtime_error("Segmented endpoint pairing uncertain");
+
+            // Require a distinct, exact row for both sides of both connections,
+            // together with the two exact loopback listener rows.
+            const auto ownsAllPaths = [&]() -> bool {
+                constexpr DWORD maxTableBytes = 4 * 1024 * 1024;
+                DWORD bytes = 0;
+                DWORD rc = GetExtendedTcpTable(nullptr, &bytes, FALSE, AF_INET,
+                                               TCP_TABLE_OWNER_PID_ALL, 0);
+                if (rc != ERROR_INSUFFICIENT_BUFFER || bytes == 0 || bytes > maxTableBytes)
+                    throw std::runtime_error("Segmented TCP table size query failed");
+                std::vector<DWORD> table((bytes + sizeof(DWORD) - 1) / sizeof(DWORD));
+                const auto capacity = table.size() * sizeof(DWORD);
+                rc = GetExtendedTcpTable(table.data(), &bytes, FALSE, AF_INET,
+                                         TCP_TABLE_OWNER_PID_ALL, 0);
+                if (rc == ERROR_INSUFFICIENT_BUFFER) return false;
+                constexpr auto offset = offsetof(MIB_TCPTABLE_OWNER_PID, table);
+                if (rc != NO_ERROR || bytes > capacity || bytes < offset)
+                    throw std::runtime_error("Segmented TCP table query failed");
+                const auto* raw = reinterpret_cast<const unsigned char*>(table.data());
+                DWORD count = 0;
+                std::memcpy(&count, raw, sizeof(count));
+                if (count > (bytes - offset) / sizeof(MIB_TCPROW_OWNER_PID))
+                    throw std::runtime_error("Segmented TCP table row count invalid");
+                struct ExpectedRow {
+                    sockaddr_in local;
+                    sockaddr_in remote;
+                    DWORD pid;
+                    bool listener;
+                    unsigned matches = 0;
+                };
+                ExpectedRow expected[] = {
+                    {relayAddress, {}, fixturePid, true},
+                    {address, {}, child.dwProcessId, true},
+                    {clientLocal, clientPeer, fixturePid, false},
+                    {relayLocal, relayPeer, fixturePid, false},
+                    {upstreamLocal, upstreamPeer, fixturePid, false},
+                    {upstreamPeer, upstreamLocal, child.dwProcessId, false}
+                };
+                for (DWORD i = 0; i < count; ++i) {
+                    MIB_TCPROW_OWNER_PID row{};
+                    std::memcpy(&row, raw + offset + static_cast<std::size_t>(i) *
+                                sizeof(row), sizeof(row));
+                    for (auto& want : expected) {
+                        if (static_cast<USHORT>(row.dwLocalPort) != want.local.sin_port)
+                            continue;
+                        if (want.listener) {
+                            if (row.dwState != MIB_TCP_STATE_LISTEN ||
+                                (row.dwLocalAddr != want.local.sin_addr.s_addr &&
+                                 row.dwLocalAddr != 0))
+                                continue;
+                            if (row.dwLocalAddr != want.local.sin_addr.s_addr)
+                                throw std::runtime_error("Segmented wildcard listener observed");
+                        } else {
+                            if (row.dwState != MIB_TCP_STATE_ESTAB ||
+                                row.dwLocalAddr != want.local.sin_addr.s_addr ||
+                                row.dwRemoteAddr != want.remote.sin_addr.s_addr ||
+                                static_cast<USHORT>(row.dwRemotePort) != want.remote.sin_port)
+                                continue;
+                        }
+                        if (row.dwOwningPid != want.pid || ++want.matches != 1)
+                            throw std::runtime_error("Segmented TCP path ownership uncertain");
+                    }
+                }
+                for (const auto& want : expected)
+                    if (want.matches != 1) return false;
+                return true;
+            };
+            bool pathsOwned = false;
+            while (Clock::now() < setupDeadline) {
+                if (ownsAllPaths() && verifyProcess() && Clock::now() <= setupDeadline) {
+                    pathsOwned = true;
+                    break;
+                }
+                Sleep(10);
+            }
+            if (!pathsOwned)
+                throw std::runtime_error("Segmented TCP path ownership deadline exceeded");
+            std::cout << "Relay listener: 127.0.0.1:" << ntohs(relayAddress.sin_port)
+                      << "; PID=" << fixturePid << "; ownership=PASS\n"
+                      << "Client/relay path: 127.0.0.1:" << ntohs(clientLocal.sin_port)
+                      << " (PID=" << fixturePid << ") <-> 127.0.0.1:"
+                      << ntohs(relayLocal.sin_port) << " (PID=" << fixturePid
+                      << "); both endpoint ownership=PASS\n"
+                      << "Relay/backend path: 127.0.0.1:" << ntohs(upstreamLocal.sin_port)
+                      << " (PID=" << fixturePid << ") <-> 127.0.0.1:"
+                      << ntohs(upstreamPeer.sin_port) << " (PID=" << child.dwProcessId
+                      << "); both endpoint ownership=PASS\n";
+
+            // The relay represents the target backend and forwards the
+            // origin-form request unchanged, including the backend authority.
+            const std::string query = "GET /api/rooms HTTP/1.1\r\nHost: 127.0.0.1:" +
+                std::to_string(port) +
+                "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+            Clock::time_point start{};
+            Clock::time_point deadline{};
+            const auto elapsed = [&](Clock::time_point when) {
+                return std::chrono::duration<double, std::milli>(when - start).count();
+            };
+            const auto sendAll = [&](SOCKET s, std::string_view data) {
+                std::size_t sent = 0;
+                while (sent < data.size()) {
+                    waitSocket(s, true, deadline);
+                    const int n = send(s, data.data() + sent,
+                                       static_cast<int>(data.size() - sent), 0);
+                    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+                        continue;
+                    if (n <= 0)
+                        throw std::runtime_error("Segmented send failed");
+                    sent += static_cast<std::size_t>(n);
+                    if (Clock::now() > deadline)
+                        throw std::runtime_error("Segmented send deadline exceeded");
+                }
+            };
+
+            // Read only observed bytes (including one overflow-detection byte).
+            // All receiving operations share the original absolute deadline.
+            const auto receiveMore = [&](SOCKET s, std::string& wire, std::size_t limit,
+                                         Clock::time_point& receivedAt) {
+                char block[4096];
+                for (;;) {
+                    try {
+                        waitSocket(s, false, deadline);
+                    } catch (...) {
+                        std::cerr << "Segmented receive wait ended; buffered_bytes="
+                                  << wire.size() << "; elapsed_ms=" << elapsed(Clock::now())
+                                  << '\n';
+                        throw;
+                    }
+                    const auto allowance = limit - wire.size() + 1;
+                    const int n = recv(s, block,
+                        static_cast<int>((std::min)(sizeof(block), allowance)), 0);
+                    const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                    receivedAt = Clock::now();
+                    if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK) continue;
+                    if (n <= 0) {
+                        std::cerr << "Segmented receive ended; buffered_bytes=" << wire.size()
+                                  << "; elapsed_ms=" << elapsed(receivedAt) << '\n';
+                        throw std::runtime_error("Segmented response/request incomplete or receive failed");
+                    }
+                    wire.append(block, static_cast<std::size_t>(n));
+                    if (receivedAt > deadline || wire.size() > limit) {
+                        std::cerr << "Segmented receive outside limits; received_bytes="
+                                  << wire.size() << "; elapsed_ms=" << elapsed(receivedAt) << '\n';
+                        throw std::runtime_error(receivedAt > deadline
+                            ? "Segmented receive deadline exceeded"
+                            : "Segmented receive size limit exceeded");
+                    }
+                    return;
+                }
+            };
+            const auto updateFrame = [&](const std::string& wire,
+                                         std::optional<ReplyFrame>& frame) {
+                if (!frame) {
+                    const auto headerEnd = wire.find("\r\n\r\n");
+                    if (headerEnd != std::string::npos)
+                        frame = parseFrame(wire, headerEnd);
+                }
+                if (!frame) return 0U;
+                const auto total = frame->bodyStart + frame->bodyLength;
+                if (wire.size() > total)
+                    throw std::runtime_error("Segmented unexpected extra HTTP bytes");
+                return wire.size() == total ? 1U : 0U;
+            };
+
+            start = Clock::now();
+            deadline = start + 2s;
+            sendAll(sockets.client, query);
+            std::string relayedRequest;
+            Clock::time_point requestReceivedAt{};
+            while (relayedRequest.size() < query.size())
+                receiveMore(sockets.relayClient, relayedRequest, query.size(), requestReceivedAt);
+            if (relayedRequest != query) {
+                segmentedKnownFailure = true;
+                throw std::runtime_error("Segmented request bytes differ");
+            }
+            sendAll(sockets.upstream, relayedRequest);
+            std::cout << "Client requests fully sent: 1; upstream requests forwarded: 1"
+                      << "; request bytes=" << relayedRequest.size() << '\n';
+
+            std::string upstreamWire;
+            std::optional<ReplyFrame> upstreamFrame;
+            Clock::time_point upstreamAt{};
+            unsigned upstreamComplete = 0;
+            while (upstreamComplete == 0) {
+                receiveMore(sockets.upstream, upstreamWire, maxResponseBytes, upstreamAt);
+                upstreamComplete = updateFrame(upstreamWire, upstreamFrame);
+            }
+            if (upstreamFrame->status != 200) {
+                // A complete, owned response with an unexpected status is FAIL.
+                if (!verifyProcess())
+                    throw std::runtime_error("Segmented backend identity uncertain after response");
+                segmentedKnownFailure = true;
+                throw std::runtime_error("Segmented unexpected backend HTTP status");
+            }
+            if (!upstreamFrame->usesContentLength || upstreamFrame->bodyLength < 2)
+                throw std::runtime_error("Segmented body cannot be split into two nonempty parts");
+
+            const auto cut = upstreamFrame->bodyStart + upstreamFrame->bodyLength / 2;
+            std::cout << "Upstream complete reply bytes=" << upstreamWire.size()
+                      << "; HTTP=" << upstreamFrame->status
+                      << "; Content-Length=" << upstreamFrame->bodyLength
+                      << "; upstream_received_ms=" << elapsed(upstreamAt) << '\n';
+
+            bool upstreamClosed = false;
+            bool clientClosed = false;
+            // Observe both response paths without requiring FIN for completion.
+            // Any extra bytes observed within the original window invalidate
+            // the framing. During the hold, client bytes invalidate separation.
+            const auto observe = [&](Clock::time_point until, bool holding) {
+                for (;;) {
+                    const auto now = Clock::now();
+                    if (now >= until) return;
+                    fd_set available, errors;
+                    FD_ZERO(&available);
+                    FD_ZERO(&errors);
+                    if (!upstreamClosed) {
+                        FD_SET(sockets.upstream, &available);
+                        FD_SET(sockets.upstream, &errors);
+                    }
+                    if (!clientClosed) {
+                        FD_SET(sockets.client, &available);
+                        FD_SET(sockets.client, &errors);
+                    }
+                    if (upstreamClosed && clientClosed) return;
+                    auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        until - now).count();
+                    if (us < 1) us = 1;
+                    timeval timeout{};
+                    timeout.tv_sec = static_cast<long>(us / 1000000);
+                    timeout.tv_usec = static_cast<long>(us % 1000000);
+                    const int rc = select(0, &available, nullptr, &errors, &timeout);
+                    if (rc == SOCKET_ERROR)
+                        throw std::runtime_error("Segmented extra-byte observation failed");
+                    if (rc == 0) continue;
+                    const auto inspect = [&](SOCKET s, bool& closed, bool isClient) {
+                        if (closed) return;
+                        if (FD_ISSET(s, &errors))
+                            throw std::runtime_error("Segmented observation socket error");
+                        if (!FD_ISSET(s, &available)) return;
+                        char extra{};
+                        const int n = recv(s, &extra, 1, 0);
+                        const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                        if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK) return;
+                        if (n < 0)
+                            throw std::runtime_error("Segmented observation receive failed");
+                        if (n == 0) {
+                            closed = true;
+                            if (isClient && holding)
+                                throw std::runtime_error("Segmented client closed before remainder");
+                            return;
+                        }
+                        const auto extraAt = Clock::now();
+                        std::cerr << "Unexpected observed byte on "
+                                  << (isClient ? "client" : "upstream")
+                                  << " response path; observation_ms=" << elapsed(extraAt)
+                                  << '\n';
+                        if (extraAt > deadline)
+                            throw std::runtime_error("Segmented extra-byte timing uncertain at deadline");
+                        throw std::runtime_error(isClient && holding
+                            ? "Segmented separation not proven: bytes arrived before remainder"
+                            : "Segmented unexpected extra HTTP bytes");
+                    };
+                    inspect(sockets.upstream, upstreamClosed, false);
+                    inspect(sockets.client, clientClosed, true);
+                }
+            };
+
+            const auto firstSendStart = Clock::now();
+            sendAll(sockets.relayClient, std::string_view(upstreamWire).substr(0, cut));
+            const auto firstSendEnd = Clock::now();
+
+            std::string clientWire;
+            std::optional<ReplyFrame> clientFrame;
+            Clock::time_point prefixAt{};
+            unsigned clientComplete = 0;
+            while (clientWire.size() < cut) {
+                receiveMore(sockets.client, clientWire, maxResponseBytes, prefixAt);
+                clientComplete = updateFrame(clientWire, clientFrame);
+            }
+            if (!clientFrame || clientWire.size() != cut || clientComplete != 0 ||
+                clientFrame->bodyStart != upstreamFrame->bodyStart ||
+                clientFrame->bodyLength != upstreamFrame->bodyLength)
+                throw std::runtime_error("Segmented separation not proven by client parser");
+            if (clientWire != upstreamWire.substr(0, cut)) {
+                segmentedKnownFailure = true;
+                throw std::runtime_error("Segmented client prefix content mismatch");
+            }
+
+            const auto remaining = clientFrame->bodyStart + clientFrame->bodyLength -
+                clientWire.size();
+            std::cout << "Batch 1: sent_bytes=" << cut
+                      << "; send_start_ms=" << elapsed(firstSendStart)
+                      << "; send_end_ms=" << elapsed(firstSendEnd)
+                      << "; received_bytes=" << clientWire.size()
+                      << "; received_ms=" << elapsed(prefixAt)
+                      << "; body_remaining=" << remaining
+                      << "; completed_responses=" << clientComplete << '\n';
+
+            // The client has actually consumed the first batch. This is the
+            // internal acknowledgement; nothing is sent on the HTTP stream.
+            const auto holdUntil = prefixAt + 350ms;
+            if (holdUntil >= deadline)
+                throw std::runtime_error("Segmented not enough time for the experimental delay");
+            observe(holdUntil, true);
+
+            const auto secondSendStart = Clock::now();
+            if (secondSendStart < holdUntil)
+                throw std::runtime_error("Segmented experimental delay not proven");
+            sendAll(sockets.relayClient, std::string_view(upstreamWire).substr(cut));
+            const auto secondSendEnd = Clock::now();
+
+            Clock::time_point completedAt{};
+            while (clientComplete == 0) {
+                receiveMore(sockets.client, clientWire, maxResponseBytes, completedAt);
+                clientComplete = updateFrame(clientWire, clientFrame);
+            }
+            std::cout << "Batch 2: sent_bytes=" << upstreamWire.size() - cut
+                      << "; send_start_ms=" << elapsed(secondSendStart)
+                      << "; send_end_ms=" << elapsed(secondSendEnd)
+                      << "; received_bytes=" << clientWire.size() - cut
+                      << "; received_ms=" << elapsed(completedAt)
+                      << "; completed_responses=" << clientComplete
+                      << "; actual_delay_ms=" << std::chrono::duration<double, std::milli>(
+                          secondSendStart - prefixAt).count() << '\n';
+
+            if (firstSendStart > firstSendEnd || firstSendEnd > prefixAt ||
+                prefixAt >= secondSendStart || secondSendStart > secondSendEnd ||
+                secondSendEnd > completedAt || completedAt > deadline ||
+                clientComplete != 1 || !clientFrame->usesContentLength)
+                throw std::runtime_error("Segmented event order or completion not proven");
+
+            // Do not include this observation in the response completion time.
+            observe(deadline, false);
+            const auto observedUntil = Clock::now();
+            std::cout << "Extra-byte observation: PASS; observation_end_ms="
+                      << elapsed(observedUntil) << "; completion_ms="
+                      << elapsed(completedAt) << '\n';
+            if (!verifyProcess())
+                throw std::runtime_error("Segmented backend identity uncertain after response");
+            std::cout << "Owned backend after reply: PASS; PID=" << child.dwProcessId
+                      << "; listener_port=" << port << '\n';
+
+            const bool sameWire = clientWire == upstreamWire;
+            const auto bodyBegin = clientWire.begin() +
+                static_cast<std::ptrdiff_t>(clientFrame->bodyStart);
+            const bool rawNul = std::find(bodyBegin, clientWire.end(), '\0') != clientWire.end();
+            const auto body = rawNul
+                ? nlohmann::json(nlohmann::json::value_t::discarded)
+                : nlohmann::json::parse(bodyBegin, clientWire.end(), nullptr, false);
+            const auto expected = nlohmann::json::parse(
+                R"({"rooms":[{"id":"room-01","name":"Room 1"}]})");
+            const bool jsonOk = !body.is_discarded() && body == expected;
+            std::cout << "Segmented client HTTP=" << clientFrame->status
+                      << "; response_bytes=" << clientWire.size()
+                      << "; Content-Length=" << clientFrame->bodyLength
+                      << "; received_body_bytes=" << clientWire.size() - clientFrame->bodyStart
+                      << "; JSON=" << (jsonOk ? "PASS" : "FAIL")
+                      << "; byte_identity=" << (sameWire ? "PASS" : "FAIL")
+                      << "; elapsed_ms=" << elapsed(completedAt)
+                      << "; completed_responses=" << clientComplete << '\n';
+            if (!sameWire || !jsonOk || clientFrame->status != 200) {
+                segmentedKnownFailure = true;
+                throw std::runtime_error("Segmented complete response content mismatch");
+            }
+            segmentedEvidence = true;
+        };
+
         const auto request = [&](const char *route,
                                  const nlohmann::json &expected,
                                  RequestResult &outcome,
@@ -902,7 +1406,11 @@ int wmain(int argc, wchar_t* argv[])
             }
         };
 
-        request("/api/rooms", nlohmann::json::parse(R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"), roomsReply);
+        if (segmentedComplete) {
+            runSegmented();
+        } else {
+            request("/api/rooms", nlohmann::json::parse(R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"), roomsReply);
+        }
         if (completeHttp500) {
             http500Reply.reason = "first GET did not pass";
             roomsAfter500Reply.reason = "POST did not pass";
@@ -972,7 +1480,7 @@ int wmain(int argc, wchar_t* argv[])
                         roomsAfter500Reply);
                 }
             }
-        } else {
+        } else if (!segmentedComplete) {
             if (roomsReply.complete &&
                 roomsReply.trusted &&
                 socketCleanupOk) {
@@ -1168,7 +1676,11 @@ int wmain(int argc, wchar_t* argv[])
         }
         std::cout << '\n';
     };
-    if (completeHttp500) {
+    if (segmentedComplete) {
+        std::cout << "Segmented evidence before process cleanup: "
+                  << (segmentedEvidence ? "PASS" :
+                      (segmentedKnownFailure ? "FAIL" : "INCONCLUSIVE")) << '\n';
+    } else if (completeHttp500) {
         std::cout << "Request 1 - Before HTTP 500\n";
         report("/api/rooms", roomsReply);
 
@@ -1194,6 +1706,15 @@ int wmain(int argc, wchar_t* argv[])
     if (child.hProcess != nullptr) {
         const DWORD cleanupEntryState =
             WaitForSingleObject(child.hProcess, 0);
+
+        if (segmentedComplete) {
+            segmentedAliveAtCleanup = cleanupEntryState == WAIT_TIMEOUT;
+            if (cleanupEntryState == WAIT_OBJECT_0) segmentedKnownFailure = true;
+            std::cout << "Segmented owned process before cleanup: "
+                      << (segmentedAliveAtCleanup ? "PASS" :
+                          (cleanupEntryState == WAIT_OBJECT_0 ? "FAIL" : "INCONCLUSIVE"))
+                      << '\n';
+        }
 
         if (completeHttp500) {
             http500UnexpectedExit =
@@ -1228,6 +1749,18 @@ int wmain(int argc, wchar_t* argv[])
 
         if (processExited) {
             std::cout << "Owned child exit confirmed: PASS\n";
+            if (segmentedComplete && segmentedAliveAtCleanup) {
+                DWORD cleanupExitCode = 0;
+                if (GetExitCodeProcess(child.hProcess, &cleanupExitCode)) {
+                    segmentedCleanupExitCodeVerified = cleanupExitCode == 99;
+                    if (!segmentedCleanupExitCodeVerified) segmentedKnownFailure = true;
+                    std::cout << "Segmented cleanup exit code: " << cleanupExitCode
+                              << "; expected=99; "
+                              << (segmentedCleanupExitCodeVerified ? "PASS" : "FAIL") << '\n';
+                } else {
+                    std::cerr << "Segmented cleanup exit code: INCONCLUSIVE\n";
+                }
+            }
             if (completeHttp500 &&
                 http500AliveAtCleanup &&
                 !http500UnexpectedExit) {
@@ -1289,6 +1822,11 @@ int wmain(int argc, wchar_t* argv[])
 
     if (!processExited) {
         std::cerr << "Database retained: process exit uncertain\n";
+        if (segmentedComplete) {
+            std::cerr << "RS09 Segmented Complete: "
+                      << (segmentedKnownFailure || !socketCleanupOk ? "FAIL" : "INCONCLUSIVE")
+                      << '\n';
+        }
         if (completeHttp500) {
             const bool knownFailure =
                 http500UnexpectedExit ||
@@ -1370,6 +1908,37 @@ int wmain(int argc, wchar_t* argv[])
                 << "Post-test database verification: NOT RUN\n";
         }
     }
+    if (segmentedComplete) {
+        if (segmentedInitialDbVerified && processExited && ownsDatabaseFiles) {
+            try {
+                SqliteBookingRepository reopened({(root / "booking.db").u8string(),
+                                                  2000ms, SqliteOpenMode::OpenExisting});
+                const auto roomsResult = reopened.listRooms();
+                const auto snapshotResult = reopened.snapshot();
+                const auto* rooms = std::get_if<std::vector<Room>>(&roomsResult);
+                const auto* snapshot = std::get_if<BookingSnapshot>(&snapshotResult);
+                const bool roomsMatch = rooms && rooms->size() == 1 &&
+                    rooms->front().id == "room-01" && rooms->front().name == "Room 1";
+                const bool bookingsMatch = snapshot && snapshot->bookings.empty();
+                if ((rooms && !roomsMatch) || (snapshot && !bookingsMatch))
+                    segmentedKnownFailure = true;
+                segmentedDbVerified = roomsMatch && bookingsMatch;
+                if (rooms) std::cout << "Final room count: " << rooms->size() << '\n';
+                if (snapshot) std::cout << "Final booking count: "
+                                        << snapshot->bookings.size() << '\n';
+                std::cout << "Segmented post-test room verification: "
+                          << (!rooms ? "INCONCLUSIVE" : (roomsMatch ? "PASS" : "FAIL"))
+                          << '\n';
+                std::cout << "Segmented post-test booking verification: "
+                          << (!snapshot ? "INCONCLUSIVE" : (bookingsMatch ? "PASS" : "FAIL"))
+                          << '\n';
+            } catch (...) {
+                std::cerr << "Segmented post-test database verification: INCONCLUSIVE\n";
+            }
+        } else {
+            std::cout << "Segmented post-test database verification: NOT RUN\n";
+        }
+    }
     if (ownsDatabaseFiles) {
         bool cleanupOk = true;
 
@@ -1404,6 +1973,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!cleanupOk) {
             std::cerr << "Database file cleanup: FAIL\n";
+            if (segmentedComplete) std::cerr << "RS09 Segmented Complete: FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
             }
@@ -1419,6 +1989,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!fs::remove(root, ec) || ec) {
             std::cerr << "Temporary directory cleanup: FAIL\n";
+            if (segmentedComplete) std::cerr << "RS09 Segmented Complete: FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
             }
@@ -1430,6 +2001,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (ec || remains) {
             std::cerr << "Directory removal verification: FAIL\n";
+            if (segmentedComplete) std::cerr << "RS09 Segmented Complete: FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
             }
@@ -1438,6 +2010,17 @@ int wmain(int argc, wchar_t* argv[])
         }
 
         std::cout << "Temporary directory cleanup: PASS\n";
+    }
+    if (segmentedComplete) {
+        const bool passed = readinessConfirmed && segmentedInitialDbVerified &&
+            segmentedEvidence && !segmentedKnownFailure && aliveBeforeCleanup &&
+            segmentedAliveAtCleanup && segmentedCleanupExitCodeVerified &&
+            segmentedDbVerified && socketCleanupOk && processCleanupOk &&
+            processExited && ownsDirectory && ownsDatabaseFiles;
+        const bool failed = segmentedKnownFailure || !socketCleanupOk || !processCleanupOk;
+        std::cout << "RS09 Segmented Complete: "
+                  << (passed ? "PASS" : (failed ? "FAIL" : "INCONCLUSIVE")) << '\n';
+        return passed ? 0 : 1;
     }
     if (completeHttp500) {
         const auto requestPassed = [](const RequestResult &r) {

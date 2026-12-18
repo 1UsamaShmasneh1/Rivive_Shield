@@ -89,4 +89,14 @@ if(WIN32)
     )
 
     set_tests_properties(RS09_complete_http_500 PROPERTIES TIMEOUT 60)
+
+    # RS-09 Item 4 - Delayed / Segmented Complete Response
+    add_test(
+        NAME RS09_segmented_complete
+        COMMAND rs09_healthy_fixture
+            $<TARGET_FILE:BookingBackend>
+            --segmented-complete
+    )
+
+    set_tests_properties(RS09_segmented_complete PROPERTIES TIMEOUT 60)
 endif()
