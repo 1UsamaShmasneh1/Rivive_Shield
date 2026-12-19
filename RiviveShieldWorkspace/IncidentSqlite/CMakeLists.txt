@@ -41,6 +41,7 @@ if(BUILD_TESTING)
 		list(APPEND RS24_INCIDENT_SQLITE_OPEN_TEST_CASES
 			crash_before_commit_recovery
 			commit_survives_reopen
+			concurrent_initialize_new
 		)
 	endif()
 	foreach(test_case IN LISTS RS24_INCIDENT_SQLITE_OPEN_TEST_CASES)

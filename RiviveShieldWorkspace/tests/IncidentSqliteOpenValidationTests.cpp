@@ -9,6 +9,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -410,6 +411,64 @@ int RunInitializationWorker(const std::filesystem::path& path, const std::wstrin
 	}
 }
 
+int RunConcurrentInitializationWorker(
+	const std::filesystem::path& path,
+	const std::wstring& readyName,
+	const std::wstring& startName,
+	const std::wstring& rejectedName) {
+	HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, readyName.c_str());
+	HANDLE start = OpenEventW(SYNCHRONIZE, FALSE, startName.c_str());
+	HANDLE rejected = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, rejectedName.c_str());
+	if (!ready || !start || !rejected) {
+		if (ready) CloseHandle(ready);
+		if (start) CloseHandle(start);
+		if (rejected) CloseHandle(rejected);
+		std::cerr << "concurrent worker could not open synchronization events\n";
+		return 41;
+	}
+	if (SetEvent(ready) == 0 || WaitForSingleObject(start, 20000) != WAIT_OBJECT_0) {
+		std::cerr << "concurrent worker readiness or start synchronization failed\n";
+		CloseHandle(ready);
+		CloseHandle(start);
+		CloseHandle(rejected);
+		return 41;
+	}
+	try {
+		const auto identity = TestSchemaIdentity();
+		incident_sqlite::InitializeNewForTesting(path, identity, incident_sqlite::kReviewSchemaSqlForTesting,
+			incident_sqlite::InitializationFailurePoint::None, [rejected] {
+				Require(WaitForSingleObject(rejected, 20000) == WAIT_OBJECT_0,
+					"winning worker timed out waiting for the rejected initializer");
+			});
+		CloseHandle(ready);
+		CloseHandle(start);
+		CloseHandle(rejected);
+		return 0;
+	} catch (const std::system_error& error) {
+		const auto& code = error.code();
+		if (&code.category() == &std::system_category() && code.value() == ERROR_FILE_EXISTS) {
+			std::cout << "expected initialization rejection: Windows error=" << code.value() << '\n';
+			const bool signaled = SetEvent(rejected) != 0;
+			CloseHandle(ready);
+			CloseHandle(start);
+			CloseHandle(rejected);
+			if (!signaled) {
+				std::cerr << "rejected worker could not signal the winner\n";
+				return 42;
+			}
+			return 20;
+		}
+		std::cerr << "concurrent worker received unexpected system error: " << code.value() << ' '
+			<< error.what() << '\n';
+	} catch (const std::exception& error) {
+		std::cerr << "concurrent worker failed: " << error.what() << '\n';
+	}
+	CloseHandle(ready);
+	CloseHandle(start);
+	CloseHandle(rejected);
+	return 42;
+}
+
 void VerifyDatabaseContents(sqlite3* database, int expectedVersion) {
 	TestStatement quickCheck(database, "PRAGMA quick_check");
 	Require(sqlite3_step(quickCheck.get()) == SQLITE_ROW && sqlite3_column_type(quickCheck.get(), 0) == SQLITE_TEXT &&
@@ -445,6 +504,12 @@ int VerifyDatabaseInSeparateProcess(const std::filesystem::path& path, int expec
 		if (expectedVersion == 1) {
 			const auto identity = TestSchemaIdentity();
 			auto validated = incident_sqlite::OpenExisting(path, identity);
+			Require(sqlite3_db_readonly(validated.nativeHandle(), "main") == 0,
+				"validated connection is not writable");
+			Require(ReadPragmaInt(validated.nativeHandle(), "PRAGMA foreign_keys") == 1,
+				"foreign_keys was not enabled on validated open");
+			Require(ReadPragmaInt(validated.nativeHandle(), "PRAGMA synchronous") == 2,
+				"synchronous FULL was not selected on validated open");
 			VerifyDatabaseContents(validated.nativeHandle(), expectedVersion);
 		} else {
 			RawDatabase database(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX);
@@ -524,6 +589,83 @@ void RunCrashBoundaryTest(const std::wstring& executable, bool allowCommit) {
 	CloseHandle(ready);
 	CloseHandle(gate);
 }
+
+class OwnedEvent final {
+public:
+	explicit OwnedEvent(HANDLE handle) : handle_(handle) {}
+	~OwnedEvent() { if (handle_) CloseHandle(handle_); }
+	OwnedEvent(const OwnedEvent&) = delete;
+	OwnedEvent& operator=(const OwnedEvent&) = delete;
+	HANDLE get() const noexcept { return handle_; }
+private:
+	HANDLE handle_;
+};
+
+OwnedEvent CreateUniqueManualResetEvent(const std::wstring& name) {
+	SetLastError(ERROR_SUCCESS);
+	HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+	Require(handle != nullptr, "could not create concurrent initialization event");
+	if (GetLastError() == ERROR_ALREADY_EXISTS) {
+		CloseHandle(handle);
+		throw std::runtime_error("concurrent initialization event name was not unique");
+	}
+	return OwnedEvent(handle);
+}
+
+void RunConcurrentInitializeNewTest(const std::wstring& executable) {
+	TemporaryDirectory temporary;
+	const auto path = temporary.path() / "concurrent-new-incident.sqlite";
+	std::random_device random;
+	const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L"-" +
+		std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(random());
+	const std::wstring prefix = L"Local\\RS24-incident-concurrent-" + suffix + L"-";
+	const std::wstring readyNameA = prefix + L"ready-a";
+	const std::wstring readyNameB = prefix + L"ready-b";
+	const std::wstring startName = prefix + L"start";
+	const std::wstring rejectedName = prefix + L"rejected";
+	OwnedEvent readyA = CreateUniqueManualResetEvent(readyNameA);
+	OwnedEvent readyB = CreateUniqueManualResetEvent(readyNameB);
+	OwnedEvent start = CreateUniqueManualResetEvent(startName);
+	OwnedEvent rejected = CreateUniqueManualResetEvent(rejectedName);
+	PROCESS_INFORMATION workers[2]{};
+	try {
+		const auto workerCommand = [&](const std::wstring& readyName) {
+			return QuoteWindowsArgument(executable) + L" --concurrent-init-worker " +
+				QuoteWindowsArgument(path.wstring()) + L" " + QuoteWindowsArgument(readyName) + L" " +
+				QuoteWindowsArgument(startName) + L" " + QuoteWindowsArgument(rejectedName);
+		};
+		workers[0] = StartOwnedChild(workerCommand(readyNameA));
+		workers[1] = StartOwnedChild(workerCommand(readyNameB));
+		Require(workers[0].dwProcessId != workers[1].dwProcessId, "concurrent workers do not have distinct process IDs");
+		const HANDLE readinessEvents[] = { readyA.get(), readyB.get() };
+		Require(WaitForMultipleObjects(2, readinessEvents, TRUE, 15000) == WAIT_OBJECT_0,
+			"both concurrent workers did not signal readiness before initialization");
+		Require(SetEvent(start.get()) != 0, "could not release both concurrent workers");
+		const HANDLE workerProcesses[] = { workers[0].hProcess, workers[1].hProcess };
+		Require(WaitForMultipleObjects(2, workerProcesses, TRUE, 20000) == WAIT_OBJECT_0,
+			"concurrent initialization workers did not both exit before timeout");
+		DWORD exitCodes[2] = { STILL_ACTIVE, STILL_ACTIVE };
+		Require(GetExitCodeProcess(workers[0].hProcess, &exitCodes[0]) != 0 &&
+			GetExitCodeProcess(workers[1].hProcess, &exitCodes[1]) != 0,
+			"could not read concurrent worker exit codes");
+		const bool firstWon = exitCodes[0] == 0 && exitCodes[1] == 20;
+		const bool secondWon = exitCodes[0] == 20 && exitCodes[1] == 0;
+		Require(firstWon || secondWon, "workers did not produce exactly one success and one expected rejection");
+		std::cout << "concurrent workers: pid_a=" << workers[0].dwProcessId << " exit_a=" << exitCodes[0]
+			<< " pid_b=" << workers[1].dwProcessId << " exit_b=" << exitCodes[1]
+			<< " Windows_error=" << ERROR_FILE_EXISTS << '\n';
+		std::cout << "initializer outcomes: successful=1 expected_rejected=1\n";
+		CloseChildHandles(workers[0]);
+		CloseChildHandles(workers[1]);
+		RunVerifierProcess(executable, path, 1);
+		std::cout << "independent verification: PASS user_version=1 identity_row=(1,1) schema=exact quick_check=ok foreign_key_check=0 journal_mode=wal\n";
+		std::cout << "RS24_INIT_RESULT created=1 rejected_existing=1 verified=1\n";
+	} catch (...) {
+		StopOwnedChild(workers[0]);
+		StopOwnedChild(workers[1]);
+		throw;
+	}
+}
 #endif
 
 int RunSelectedCase(const std::string& selected
@@ -557,6 +699,7 @@ int RunSelectedCase(const std::string& selected
 	try {
 		if (selected == "crash_before_commit_recovery") RunCrashBoundaryTest(executable, false);
 		else if (selected == "commit_survives_reopen") RunCrashBoundaryTest(executable, true);
+		else if (selected == "concurrent_initialize_new") RunConcurrentInitializeNewTest(executable);
 		else {
 			std::cerr << "unknown test case: " << selected << '\n';
 			return 2;
@@ -577,6 +720,9 @@ int RunSelectedCase(const std::string& selected
 
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+	if (argc == 6 && std::wstring(argv[1]) == L"--concurrent-init-worker") {
+		return RunConcurrentInitializationWorker(std::filesystem::path(argv[2]), argv[3], argv[4], argv[5]);
+	}
 	if (argc == 5 && std::wstring(argv[1]) == L"--worker") {
 		return RunInitializationWorker(std::filesystem::path(argv[2]), argv[3], argv[4]);
 	}
