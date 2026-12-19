@@ -90,10 +90,13 @@ int wmain(int argc, wchar_t* argv[])
         argc == 3 && std::wstring_view(argv[2]) == L"--segmented-complete";
     const bool incompleteResponse =
         argc == 3 && std::wstring_view(argv[2]) == L"--incomplete-response";
-    const bool relayMode = segmentedComplete || incompleteResponse;
-    const char* const relayLabel = incompleteResponse ? "Incomplete" : "Segmented";
-    const char* const relayTitle = incompleteResponse
-        ? "RS09 Incomplete Response" : "RS09 Segmented Complete";
+    const bool silentNoResponse =
+        argc == 3 && std::wstring_view(argv[2]) == L"--silent-no-response";
+    const bool relayMode = segmentedComplete || incompleteResponse || silentNoResponse;
+    const char* const relayLabel = silentNoResponse ? "Silent" :
+        (incompleteResponse ? "Incomplete" : "Segmented");
+    const char* const relayTitle = silentNoResponse ? "RS09 Silent No Response" :
+        (incompleteResponse ? "RS09 Incomplete Response" : "RS09 Segmented Complete");
     enum class ExitVerdict { NotRun, Pass, Fail, Inconclusive };
     ExitVerdict exitVerdict = ExitVerdict::NotRun;
     bool exitAttempted = false;
@@ -114,7 +117,7 @@ int wmain(int argc, wchar_t* argv[])
     try {
         if (argc != 2 && !ownedProcessExit && !completeHttp500 && !relayMode) {
             std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe> "
-                         "[--owned-process-exit | --complete-http-500 | --segmented-complete | --incomplete-response]\n";
+                         "[--owned-process-exit | --complete-http-500 | --segmented-complete | --incomplete-response | --silent-no-response]\n";
             return 2;
         }
 
@@ -709,8 +712,9 @@ int wmain(int argc, wchar_t* argv[])
                 lengthSeen && status != 204 && status != 304};
         };
 
-        // RS-09 Items 4 and 5: shared, in-process loopback relay, one request.
+        // RS-09 Items 4, 5 and 6: shared, in-process loopback relay, one request.
         // Item 4 sends two batches; Item 5 withholds one byte and proves EOF.
+        // Item 6 verifies the upstream reply but forwards nothing.
         // No worker thread is needed.
         const auto runSegmented = [&]() {
             struct Sockets {
@@ -926,6 +930,13 @@ int wmain(int argc, wchar_t* argv[])
                       << ntohs(upstreamPeer.sin_port) << " (PID=" << child.dwProcessId
                       << "); both endpoint ownership=PASS\n";
 
+            if (silentNoResponse) {
+                std::cout << "Silent setup identity: PASS; original_handle_PID="
+                          << child.dwProcessId
+                          << "; Job Object membership=PASS; both listeners=PASS"
+                             "; four connected endpoints=PASS; relay_accept=PASS\n";
+            }
+
             // The relay represents the target backend and forwards the
             // origin-form request unchanged, including the backend authority.
             const std::string query = "GET /api/rooms HTTP/1.1\r\nHost: 127.0.0.1:" +
@@ -959,8 +970,18 @@ int wmain(int argc, wchar_t* argv[])
                 char block[4096];
                 for (;;) {
                     try {
-                        waitSocket(s, false, deadline);
+                        if (silentNoResponse) {
+                            while (!waitSocket(s, false, deadline, true)) {
+                                if (Clock::now() >= deadline)
+                                    throw std::runtime_error("Silent receive deadline reached without complete input");
+                            }
+                        } else {
+                            waitSocket(s, false, deadline);
+                        }
                     } catch (...) {
+                        if (silentNoResponse)
+                            std::cerr << "Silent receive wait ended; buffered_bytes="
+                                      << wire.size() << "; elapsed_ms=" << elapsed(Clock::now()) << '\n';
                         std::cerr << "Segmented receive wait ended; buffered_bytes="
                                   << wire.size() << "; elapsed_ms=" << elapsed(Clock::now())
                                   << '\n';
@@ -973,6 +994,10 @@ int wmain(int argc, wchar_t* argv[])
                     receivedAt = Clock::now();
                     if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK) continue;
                     if (n <= 0) {
+                        if (silentNoResponse)
+                            std::cerr << "Silent receive ended; recv=" << n
+                                      << "; WSA=" << error << "; buffered_bytes=" << wire.size()
+                                      << "; elapsed_ms=" << elapsed(receivedAt) << '\n';
                         std::cerr << "Segmented receive ended; buffered_bytes=" << wire.size()
                                   << "; elapsed_ms=" << elapsed(receivedAt) << '\n';
                         throw std::runtime_error("Segmented response/request incomplete or receive failed");
@@ -1005,6 +1030,7 @@ int wmain(int argc, wchar_t* argv[])
             start = Clock::now();
             deadline = start + 2s;
             sendAll(sockets.client, query);
+            const auto requestSentAt = Clock::now();
             std::string relayedRequest;
             Clock::time_point requestReceivedAt{};
             while (relayedRequest.size() < query.size())
@@ -1014,16 +1040,42 @@ int wmain(int argc, wchar_t* argv[])
                 throw std::runtime_error("Segmented request bytes differ");
             }
             sendAll(sockets.upstream, relayedRequest);
+            const auto requestForwardedAt = Clock::now();
             std::cout << "Client requests fully sent: 1; upstream requests forwarded: 1"
                       << "; request bytes=" << relayedRequest.size() << '\n';
+            if (silentNoResponse) {
+                std::cout << "Silent request identity: PASS; client_sent_bytes=" << query.size()
+                          << "; relay_received_bytes=" << relayedRequest.size()
+                          << "; upstream_sent_bytes=" << relayedRequest.size()
+                          << "; client_sent_ms=" << elapsed(requestSentAt)
+                          << "; relay_received_ms=" << elapsed(requestReceivedAt)
+                          << "; upstream_sent_ms=" << elapsed(requestForwardedAt)
+                          << "; deadline_ms=2000\n";
+            }
 
             std::string upstreamWire;
             std::optional<ReplyFrame> upstreamFrame;
             Clock::time_point upstreamAt{};
             unsigned upstreamComplete = 0;
-            while (upstreamComplete == 0) {
-                receiveMore(sockets.upstream, upstreamWire, maxResponseBytes, upstreamAt);
-                upstreamComplete = updateFrame(upstreamWire, upstreamFrame);
+            try {
+                while (upstreamComplete == 0) {
+                    receiveMore(sockets.upstream, upstreamWire, maxResponseBytes, upstreamAt);
+                    upstreamComplete = updateFrame(upstreamWire, upstreamFrame);
+                }
+            } catch (...) {
+                if (silentNoResponse) {
+                    std::cout << "Silent upstream incomplete evidence: response_bytes="
+                              << upstreamWire.size() << "; completed_responses=" << upstreamComplete;
+                    if (upstreamFrame)
+                        std::cout << "; HTTP=" << upstreamFrame->status
+                                  << "; Content-Length=" << upstreamFrame->bodyLength
+                                  << "; received_body_bytes=" << upstreamWire.size() - upstreamFrame->bodyStart;
+                    else
+                        std::cout << "; HTTP=NOT VERIFIED; Content-Length=NOT VERIFIED";
+                    std::cout << "; observation_end_ms=" << elapsed(Clock::now())
+                              << "; diagnosis=Unknown/INCONCLUSIVE; automatic_action=NONE\n";
+                }
+                throw;
             }
             if (upstreamFrame->status != 200) {
                 // A complete, owned response with an unexpected status is FAIL.
@@ -1033,9 +1085,11 @@ int wmain(int argc, wchar_t* argv[])
                 throw std::runtime_error("Segmented unexpected backend HTTP status");
             }
             if (!upstreamFrame->usesContentLength || upstreamFrame->bodyLength < 2)
-                throw std::runtime_error(incompleteResponse
-                    ? "Incomplete upstream body requires Content-Length of at least two bytes"
-                    : "Segmented body cannot be split into two nonempty parts");
+                throw std::runtime_error(silentNoResponse
+                    ? "Silent upstream body requires valid room JSON and Content-Length"
+                    : (incompleteResponse
+                        ? "Incomplete upstream body requires Content-Length of at least two bytes"
+                        : "Segmented body cannot be split into two nonempty parts"));
 
             const auto cut = upstreamFrame->bodyStart + upstreamFrame->bodyLength / 2;
             std::cout << "Upstream complete reply bytes=" << upstreamWire.size()
@@ -1043,7 +1097,7 @@ int wmain(int argc, wchar_t* argv[])
                       << "; Content-Length=" << upstreamFrame->bodyLength
                       << "; upstream_received_ms=" << elapsed(upstreamAt) << '\n';
 
-            if (incompleteResponse) {
+            if (incompleteResponse || silentNoResponse) {
                 // The upstream response must be valid independently of what the
                 // relay will forward. Never parse the truncated body as JSON.
                 const auto bodyBegin = upstreamWire.begin() +
@@ -1056,7 +1110,7 @@ int wmain(int argc, wchar_t* argv[])
                 const auto expected = nlohmann::json::parse(
                     R"({"rooms":[{"id":"room-01","name":"Room 1"}]})");
                 const bool jsonOk = !body.is_discarded() && body == expected;
-                std::cout << "Incomplete upstream verification: "
+                std::cout << relayLabel << " upstream verification: "
                           << (jsonOk ? "PASS" : "FAIL")
                           << "; HTTP=" << upstreamFrame->status
                           << "; response_bytes=" << upstreamWire.size()
@@ -1066,9 +1120,208 @@ int wmain(int argc, wchar_t* argv[])
                           << "; JSON=" << (jsonOk ? "PASS" : "FAIL") << '\n';
                 if (!jsonOk) {
                     relayKnownFailure = true;
-                    throw std::runtime_error("Incomplete upstream JSON or raw NUL mismatch");
+                    throw std::runtime_error(silentNoResponse
+                        ? "Silent upstream JSON or raw NUL mismatch"
+                        : "Incomplete upstream JSON or raw NUL mismatch");
+                }
+            }
+
+            if (silentNoResponse) {
+                // The complete verified response remains at the relay. Neither
+                // end of the client connection is closed or half-closed here.
+                // Upstream FIN, if any, is never propagated to the client.
+                std::size_t relayBytesSentToClient = 0;
+                std::string clientWire;
+                std::optional<ReplyFrame> clientFrame;
+                unsigned clientComplete = 0;
+                bool upstreamClosed = false;
+                bool clientEof = false;
+                bool clientReset = false;
+                bool clientTimeout = false;
+                unsigned waitCalls = 0;
+                Clock::time_point lastByteAt{}, clientEventAt{}, upstreamEofAt{}, observationEnd{};
+                const auto observationStart = Clock::now();
+
+                const auto reportSilent = [&](const char* reason) {
+                    std::cout << "Silent relay forwarding: sent_bytes=" << relayBytesSentToClient
+                              << "; withheld_bytes=" << upstreamWire.size() - relayBytesSentToClient
+                              << '\n';
+                    std::cout << "Silent client HTTP=";
+                    if (clientFrame) std::cout << clientFrame->status;
+                    else std::cout << "NOT OBSERVED";
+                    std::cout << "; response_bytes=" << clientWire.size()
+                              << "; completed_responses=" << clientComplete
+                              << "; Timeout=" << (clientTimeout ? "YES" : "NO")
+                              << "; EOF=" << (clientEof ? "YES" : "NO")
+                              << "; Reset=" << (clientReset ? "YES" : "NO")
+                              << "; observation_start_ms=" << elapsed(observationStart)
+                              << "; observation_end_ms="
+                              << elapsed(observationEnd == Clock::time_point{} ? Clock::now() : observationEnd)
+                              << "; wait_calls=" << waitCalls
+                              << "; last_byte_ms=";
+                    if (!clientWire.empty()) std::cout << elapsed(lastByteAt);
+                    else std::cout << "NOT OBSERVED";
+                    std::cout << "; event_ms=";
+                    if (clientEventAt != Clock::time_point{}) std::cout << elapsed(clientEventAt);
+                    else std::cout << "NOT OBSERVED";
+                    std::cout << "; upstream_EOF=" << (upstreamClosed ? "OBSERVED" : "NOT OBSERVED")
+                              << "; upstream_eof_ms=";
+                    if (upstreamClosed) std::cout << elapsed(upstreamEofAt);
+                    else std::cout << "NOT OBSERVED";
+                    std::cout << "; diagnosis=Unknown/INCONCLUSIVE; automatic_action=NONE"
+                              << "; reason=" << reason << '\n';
+                };
+
+                if (observationStart >= deadline) {
+                    reportSilent("observation began at or after deadline");
+                    throw std::runtime_error("Silent observation did not begin before deadline");
                 }
 
+                // Observe the real nonblocking client socket and, until its
+                // EOF, the upstream socket. A zero-time boundary probe checks
+                // pending events but cannot extend the observation window.
+                // A ready event whose timing is uncertain fails closed.
+                for (;;) {
+                    const auto now = Clock::now();
+                    const bool boundary = now >= deadline;
+                    fd_set available, errors;
+                    FD_ZERO(&available);
+                    FD_ZERO(&errors);
+                    FD_SET(sockets.client, &available);
+                    FD_SET(sockets.client, &errors);
+                    if (!upstreamClosed) {
+                        FD_SET(sockets.upstream, &available);
+                        FD_SET(sockets.upstream, &errors);
+                    }
+
+                    timeval timeout{};
+                    if (!boundary) {
+                        const auto us = std::chrono::ceil<std::chrono::microseconds>(
+                            deadline - now).count();
+                        timeout.tv_sec = static_cast<long>(us / 1000000);
+                        timeout.tv_usec = static_cast<long>(us % 1000000);
+                        ++waitCalls;
+                    }
+                    const int rc = select(0, &available, nullptr, &errors, &timeout);
+                    const int selectError = rc == SOCKET_ERROR ? WSAGetLastError() : 0;
+                    const auto selectedAt = Clock::now();
+                    if (rc == SOCKET_ERROR) {
+                        observationEnd = selectedAt;
+                        std::cerr << "Silent observation select failed; WSA=" << selectError
+                                  << "; elapsed_ms=" << elapsed(selectedAt) << '\n';
+                        reportSilent("select failed");
+                        throw std::runtime_error("Silent stream observation select failed");
+                    }
+                    if (rc == 0) {
+                        if (!boundary) {
+                            // Windows may report timeout early: recompute the
+                            // remaining duration, never start a new window.
+                            continue;
+                        }
+                        observationEnd = selectedAt;
+                        if (waitCalls == 0 || selectedAt < deadline) {
+                            reportSilent("deadline observation not proven");
+                            throw std::runtime_error("Silent deadline observation uncertain");
+                        }
+                        clientTimeout = true;
+                        break;
+                    }
+
+                    const bool clientReady = FD_ISSET(sockets.client, &available) != 0;
+                    const bool clientError = FD_ISSET(sockets.client, &errors) != 0;
+                    if (clientReady || clientError) {
+                        char block[4096];
+                        const int n = recv(sockets.client, block, sizeof(block), 0);
+                        const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                        const auto observedAt = Clock::now();
+                        const bool uncertainTiming = boundary || selectedAt >= deadline ||
+                            observedAt >= deadline;
+                        if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK &&
+                            !clientError && !uncertainTiming) {
+                            // A transient readiness race is not evidence of
+                            // EOF, reset or a timeout. Continue below.
+                        } else {
+                            observationEnd = observedAt;
+                            clientEventAt = observedAt;
+                            if (n > 0) {
+                                clientWire.append(block, static_cast<std::size_t>(n));
+                                lastByteAt = observedAt;
+                                // Report only framing actually received in
+                                // this read; no attempt to finish a response.
+                                try {
+                                    clientComplete = updateFrame(clientWire, clientFrame);
+                                } catch (...) {
+                                    // Malformed or extra client bytes are still
+                                    // a contradiction of the silent scenario.
+                                }
+                            } else if (n == 0) {
+                                clientEof = true;
+                            } else {
+                                clientReset = error == WSAECONNRESET;
+                                std::cerr << "Silent client recv error: WSA=" << error
+                                          << "; elapsed_ms=" << elapsed(observedAt) << '\n';
+                            }
+                            const char* reason = n > 0 ? "unexpected client bytes" :
+                                (n == 0 ? "unexpected client EOF" :
+                                 (clientReset ? "unexpected client reset" : "client socket error"));
+                            reportSilent(uncertainTiming ? "client event timing uncertain at deadline" : reason);
+                            if (uncertainTiming)
+                                throw std::runtime_error("Silent client event timing uncertain at deadline");
+                            relayKnownFailure = n > 0 || n == 0 || clientReset;
+                            throw std::runtime_error(reason);
+                        }
+                    }
+
+                    if (!upstreamClosed &&
+                        (FD_ISSET(sockets.upstream, &available) || FD_ISSET(sockets.upstream, &errors))) {
+                        const bool upstreamError = FD_ISSET(sockets.upstream, &errors) != 0;
+                        char extra;
+                        const int n = recv(sockets.upstream, &extra, 1, 0);
+                        const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                        const auto observedAt = Clock::now();
+                        const bool uncertainTiming = boundary || selectedAt >= deadline ||
+                            observedAt >= deadline;
+                        if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK &&
+                            !upstreamError && !uncertainTiming)
+                            continue;
+                        if (n == 0 && !upstreamError && !uncertainTiming) {
+                            upstreamClosed = true;
+                            upstreamEofAt = observedAt;
+                            continue;
+                        }
+                        observationEnd = observedAt;
+                        std::cerr << "Silent upstream observation event: recv=" << n
+                                  << "; WSA=" << error << "; elapsed_ms=" << elapsed(observedAt)
+                                  << '\n';
+                        const char* reason = uncertainTiming ? "upstream event timing uncertain at deadline" :
+                            (n > 0 ? "unexpected upstream extra HTTP bytes" : "upstream socket error");
+                        reportSilent(reason);
+                        if (!uncertainTiming && n > 0) relayKnownFailure = true;
+                        throw std::runtime_error(reason);
+                    }
+                    if (boundary) {
+                        // No pending readiness may be silently ignored at the
+                        // cutoff, including an inconsistent select result.
+                        observationEnd = Clock::now();
+                        reportSilent("unresolved readiness at deadline");
+                        throw std::runtime_error("Silent readiness uncertain at deadline");
+                    }
+                }
+
+                reportSilent("deadline reached with no client activity");
+                if (relayBytesSentToClient != 0 || !clientWire.empty() || clientComplete != 0 ||
+                    clientEof || clientReset || !clientTimeout)
+                    throw std::runtime_error("Silent expected zero bytes and zero completed responses");
+                std::cout << "Silent upstream extra-byte observation: PASS\n";
+                if (!verifyProcess())
+                    throw std::runtime_error("Silent backend identity uncertain after timeout");
+                std::cout << "Owned backend after reply: PASS; PID=" << child.dwProcessId
+                          << "; listener_port=" << port << '\n';
+                relayEvidence = true;
+                return;
+            }
+
+            if (incompleteResponse) {
                 // Keep the exact upstream headers, including Content-Length.
                 // Withhold only the last byte; send an orderly half-close.
                 const std::size_t forwardedSize = upstreamWire.size() - 1;
@@ -1933,7 +2186,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (relayMode) {
             relayAliveAtCleanup = cleanupEntryState == WAIT_TIMEOUT;
-            if (incompleteResponse && relayAliveAtCleanup) {
+            if ((incompleteResponse || silentNoResponse) && relayAliveAtCleanup) {
                 BOOL inJob = FALSE;
                 relayAliveAtCleanup = GetProcessId(child.hProcess) == child.dwProcessId &&
                     job != nullptr && IsProcessInJob(child.hProcess, job, &inJob) && inJob;
