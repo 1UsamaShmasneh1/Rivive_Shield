@@ -1,0 +1,12 @@
+add_executable(rs24_w14_w21_concurrent_save_receipt_tests
+	IncidentConcurrentSaveReceiptTests.cpp
+)
+target_link_libraries(rs24_w14_w21_concurrent_save_receipt_tests PRIVATE rs24_review_store)
+target_compile_features(rs24_w14_w21_concurrent_save_receipt_tests PRIVATE cxx_std_17)
+target_compile_options(rs24_w14_w21_concurrent_save_receipt_tests PRIVATE /W4 /WX /permissive-)
+
+add_test(
+	NAME RS24_W14_W21_concurrent_save_receipt
+	COMMAND rs24_w14_w21_concurrent_save_receipt_tests
+)
+set_tests_properties(RS24_W14_W21_concurrent_save_receipt PROPERTIES TIMEOUT 120)
