@@ -24,6 +24,8 @@
 #include <string_view>
 #include <optional>
 #include <algorithm>
+#include <cstdint>
+#include <iomanip>
 
 namespace fs = std::filesystem;
 using namespace rivive::p3_draft;
@@ -75,6 +77,67 @@ int wmain(int argc, wchar_t* argv[])
     bool relayCleanupExitCodeVerified = false;
     bool relayDbVerified = false;
 
+    // Serial-only evidence is retained through the common cleanup path.
+    struct SerialMessage {
+        bool started = false, complete = false, verified = false, closeDeclared = false;
+        int status = 0;
+        std::size_t expectedBytes = 0, sentBytes = 0, receivedBytes = 0;
+        std::size_t headerBytes = 0, contentLength = 0;
+        double startMs = 0, sentMs = 0, lastByteMs = 0, completeMs = 0, verifiedMs = 0;
+    };
+    struct SerialEvidence {
+        SerialMessage post, get;
+        unsigned connectAttempts = 0, connections = 0, postAttempts = 0;
+        unsigned requests = 0, completedResponses = 0, matchedPairs = 0;
+        unsigned outstanding = 0, maxOutstanding = 0, duplicatePairs = 0;
+        std::size_t extraBytesObserved = 0;
+        double sessionMs = 0, extraObservationMs = 0, eofMs = 0;
+        bool initialDb = false, sameConnection = false, extraObservation = false;
+        bool eofObserved = false, processAfter = false, aliveAtCleanup = false;
+        bool exitCodeVerified = false, databaseVerified = false, knownFailure = false;
+    } serial;
+    std::optional<nlohmann::json> serialPostBooking, serialGetBooking;
+    const auto serialReject = [&](bool contradiction, const std::string& reason) {
+        if (contradiction) serial.knownFailure = true;
+        std::cerr << "Serial rejection: " << (contradiction ? "FAIL" : "INCONCLUSIVE")
+                  << "; reason=" << reason << '\n';
+        throw std::runtime_error(reason);
+    };
+
+    // Gregorian UTC with exactly millisecond precision; no local timezone.
+    // Convert to repository UtcTime so the stored timestamp can be compared.
+    const auto serialUtc = [](const std::string& t) -> std::optional<UtcTime> {
+        if (t.size() != 24 || t[4] != '-' || t[7] != '-' || t[10] != 'T' ||
+            t[13] != ':' || t[16] != ':' || t[19] != '.' || t[23] != 'Z')
+            return std::nullopt;
+        const auto number = [&](std::size_t start, std::size_t length) {
+            int value = 0;
+            for (std::size_t i = start; i < start + length; ++i) {
+                if (t[i] < '0' || t[i] > '9') return -1;
+                value = value * 10 + (t[i] - '0');
+            }
+            return value;
+        };
+        const int year = number(0, 4), month = number(5, 2), day = number(8, 2);
+        const int hour = number(11, 2), minute = number(14, 2), second = number(17, 2);
+        const int milli = number(20, 3);
+        if (year < 0 || month < 1 || month > 12 || day < 1 ||
+            hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+            second < 0 || second > 59 || milli < 0)
+            return std::nullopt;
+        const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        const int lengths[] = {31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        if (day > lengths[month - 1]) return std::nullopt;
+        // Days relative to 1970-01-01 using the proleptic Gregorian calendar.
+        const std::int64_t y = year - (month <= 2);
+        const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+        const std::int64_t yoe = y - era * 400;
+        const std::int64_t doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+        const std::int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+        return UtcTime{std::chrono::milliseconds{
+            days * 86400000LL + hour * 3600000LL + minute * 60000LL + second * 1000LL + milli}};
+    };
+
     const char* databaseFiles[] = {
         "booking.db",
         "booking.db-wal",
@@ -92,6 +155,8 @@ int wmain(int argc, wchar_t* argv[])
         argc == 3 && std::wstring_view(argv[2]) == L"--incomplete-response";
     const bool silentNoResponse =
         argc == 3 && std::wstring_view(argv[2]) == L"--silent-no-response";
+    const bool serialPostGet =
+        argc == 3 && std::wstring_view(argv[2]) == L"--serial-post-get";
     const bool relayMode = segmentedComplete || incompleteResponse || silentNoResponse;
     const char* const relayLabel = silentNoResponse ? "Silent" :
         (incompleteResponse ? "Incomplete" : "Segmented");
@@ -115,9 +180,9 @@ int wmain(int argc, wchar_t* argv[])
     };
 
     try {
-        if (argc != 2 && !ownedProcessExit && !completeHttp500 && !relayMode) {
+        if (argc != 2 && !ownedProcessExit && !completeHttp500 && !relayMode && !serialPostGet) {
             std::cerr << "Usage: rs09_healthy_fixture <BookingBackend.exe> "
-                         "[--owned-process-exit | --complete-http-500 | --segmented-complete | --incomplete-response | --silent-no-response]\n";
+                         "[--owned-process-exit | --complete-http-500 | --segmented-complete | --incomplete-response | --silent-no-response | --serial-post-get]\n";
             return 2;
         }
 
@@ -228,6 +293,7 @@ int wmain(int argc, wchar_t* argv[])
 
             std::cout << "Initial booking count: 0 - PASS\n";
             if (relayMode) relayInitialDbVerified = true;
+            if (serialPostGet) serial.initialDb = true;
 
             if (completeHttp500) {
                 const BookingRequest seedRequest{
@@ -710,6 +776,499 @@ int wmain(int argc, wchar_t* argv[])
                 bodyStart,
                 length,
                 lengthSeen && status != 204 && status != 304};
+        };
+
+        // RS-09 Item 7: one direct, nonblocking TCP session, no relay.
+        // Each request has its own absolute HTTP deadline. No retry path.
+        const auto runSerial = [&]() {
+            using Json = nlohmann::json;
+            struct SessionSocket {
+                bool& cleanupOk;
+                SOCKET value = INVALID_SOCKET;
+                ~SessionSocket() {
+                    if (value == INVALID_SOCKET) return;
+                    if (closesocket(value) != 0) cleanupOk = false;
+                    std::cout << "Serial session socket cleanup: "
+                              << (cleanupOk ? "PASS" : "FAIL") << '\n';
+                }
+            } session{socketCleanupOk};
+
+            const auto sessionStart = Clock::now();
+            struct SessionTime {
+                Clock::time_point start;
+                double& elapsed;
+                ~SessionTime() {
+                    elapsed = std::chrono::duration<double, std::milli>(
+                        Clock::now() - start).count();
+                }
+            } sessionTime{sessionStart, serial.sessionMs};
+            const auto ms = [&](Clock::time_point t) {
+                return std::chrono::duration<double, std::milli>(t - sessionStart).count();
+            };
+            const auto verifyProcess = [&]() {
+                BOOL inJob = FALSE;
+                const DWORD state = WaitForSingleObject(child.hProcess, 0);
+                if (state == WAIT_OBJECT_0)
+                    serialReject(true, "owned backend exited");
+                if (state != WAIT_TIMEOUT || GetProcessId(child.hProcess) != child.dwProcessId ||
+                    job == nullptr || !IsProcessInJob(child.hProcess, job, &inJob) ||
+                    !inJob || !ownsListener())
+                    serialReject(false, "owned backend identity uncertain");
+            };
+            verifyProcess();
+
+            // Readiness was proved above; connection establishment and ownership
+            // have a separate five-second budget, not an HTTP budget.
+            const auto connectDeadline = Clock::now() + 5s;
+            const auto connectOnce = [&]() {
+                if (++serial.connectAttempts != 1 || session.value != INVALID_SOCKET)
+                    serialReject(true, "reconnect attempt prohibited");
+                session.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                if (session.value == INVALID_SOCKET)
+                    serialReject(false, "session socket creation failed");
+                u_long enabled = 1;
+                if (ioctlsocket(session.value, FIONBIO, &enabled) != 0)
+                    serialReject(false, "nonblocking setup failed");
+                if (connect(session.value, reinterpret_cast<const sockaddr*>(&address),
+                            sizeof(address)) == SOCKET_ERROR) {
+                    if (WSAGetLastError() != WSAEWOULDBLOCK)
+                        serialReject(false, "session connect failed");
+                    waitSocket(session.value, true, connectDeadline);
+                    int error = 0;
+                    int size = sizeof(error);
+                    if (getsockopt(session.value, SOL_SOCKET, SO_ERROR,
+                                   reinterpret_cast<char*>(&error), &size) != 0 || error != 0)
+                        serialReject(false, "session connect completion failed");
+                }
+                ++serial.connections;
+                if (Clock::now() > connectDeadline)
+                    serialReject(false, "session connection deadline exceeded");
+            };
+            connectOnce();
+            const SOCKET originalSocket = session.value;
+            const auto endpoint = [&](SOCKET socketValue, bool peer) {
+                sockaddr_in result{};
+                int size = sizeof(result);
+                const int rc = peer
+                    ? getpeername(socketValue, reinterpret_cast<sockaddr*>(&result), &size)
+                    : getsockname(socketValue, reinterpret_cast<sockaddr*>(&result), &size);
+                if (rc != 0 || size != sizeof(result) || result.sin_family != AF_INET ||
+                    result.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || result.sin_port == 0)
+                    serialReject(false, "session endpoint identity uncertain");
+                return result;
+            };
+            const auto sameEndpoint = [](const sockaddr_in& a, const sockaddr_in& b) {
+                return a.sin_family == b.sin_family && a.sin_addr.s_addr == b.sin_addr.s_addr &&
+                    a.sin_port == b.sin_port;
+            };
+            const auto local = endpoint(originalSocket, false);
+            const auto peer = endpoint(originalSocket, true);
+            if (!sameEndpoint(peer, address))
+                serialReject(true, "session peer is not the selected backend");
+            const DWORD fixturePid = GetCurrentProcessId();
+
+            // Require exact opposing ESTABLISHED rows on the same TCP snapshot.
+            // Listener ownership and the original process handle are checked too.
+            const auto ownsSession = [&]() -> bool {
+                if (session.value != originalSocket)
+                    serialReject(true, "session socket changed");
+                if (!sameEndpoint(endpoint(session.value, false), local) ||
+                    !sameEndpoint(endpoint(session.value, true), peer))
+                    serialReject(true, "session endpoint tuple changed");
+                constexpr DWORD maxTableBytes = 4 * 1024 * 1024;
+                DWORD bytes = 0;
+                DWORD rc = GetExtendedTcpTable(nullptr, &bytes, FALSE, AF_INET,
+                                               TCP_TABLE_OWNER_PID_ALL, 0);
+                if (rc != ERROR_INSUFFICIENT_BUFFER || bytes == 0 || bytes > maxTableBytes)
+                    serialReject(false, "session TCP table size query failed");
+                std::vector<DWORD> table((bytes + sizeof(DWORD) - 1) / sizeof(DWORD));
+                const auto capacity = table.size() * sizeof(DWORD);
+                rc = GetExtendedTcpTable(table.data(), &bytes, FALSE, AF_INET,
+                                         TCP_TABLE_OWNER_PID_ALL, 0);
+                if (rc == ERROR_INSUFFICIENT_BUFFER) return false;
+                constexpr auto offset = offsetof(MIB_TCPTABLE_OWNER_PID, table);
+                if (rc != NO_ERROR || bytes > capacity || bytes < offset)
+                    serialReject(false, "session TCP table query failed");
+                const auto* raw = reinterpret_cast<const unsigned char*>(table.data());
+                DWORD count = 0;
+                std::memcpy(&count, raw, sizeof(count));
+                if (count > (bytes - offset) / sizeof(MIB_TCPROW_OWNER_PID))
+                    serialReject(false, "session TCP table row count invalid");
+                unsigned clientRows = 0, serverRows = 0;
+                for (DWORD i = 0; i < count; ++i) {
+                    MIB_TCPROW_OWNER_PID row{};
+                    std::memcpy(&row, raw + offset + static_cast<std::size_t>(i) * sizeof(row),
+                                sizeof(row));
+                    if (row.dwState != MIB_TCP_STATE_ESTAB) continue;
+                    const auto matches = [&](const sockaddr_in& a, const sockaddr_in& b) {
+                        return row.dwLocalAddr == a.sin_addr.s_addr &&
+                            static_cast<USHORT>(row.dwLocalPort) == a.sin_port &&
+                            row.dwRemoteAddr == b.sin_addr.s_addr &&
+                            static_cast<USHORT>(row.dwRemotePort) == b.sin_port;
+                    };
+                    if (matches(local, peer)) {
+                        if (row.dwOwningPid != fixturePid || ++clientRows != 1)
+                            serialReject(true, "session client TCP row ownership mismatch");
+                    }
+                    if (matches(peer, local)) {
+                        if (row.dwOwningPid != child.dwProcessId || ++serverRows != 1)
+                            serialReject(true, "session backend TCP row ownership mismatch");
+                    }
+                }
+                return clientRows == 1 && serverRows == 1;
+            };
+            const auto logIdentity = [&](const char* stage) {
+                std::cout << "Serial identity " << stage << ": PASS; client=127.0.0.1:"
+                          << ntohs(local.sin_port) << "; client_PID=" << fixturePid
+                          << "; backend=127.0.0.1:" << ntohs(peer.sin_port)
+                          << "; backend_PID=" << child.dwProcessId
+                          << "; original_handle_PID=" << GetProcessId(child.hProcess)
+                          << "; Job Object membership=PASS; listener=PASS; opposing_rows=2"
+                          << "; session_id=1; event_ms=" << ms(Clock::now()) << '\n';
+            };
+            bool owned = false;
+            while (Clock::now() < connectDeadline) {
+                if (ownsSession()) {
+                    verifyProcess();
+                    if (Clock::now() <= connectDeadline) {
+                        owned = true;
+                        break;
+                    }
+                }
+                Sleep(10); // setup only; never used to prove HTTP ordering
+            }
+            if (!owned) serialReject(false, "session TCP ownership deadline exceeded");
+            logIdentity("before POST");
+
+            // Session-specific wait: false means the original deadline really
+            // expired, not merely that select returned early.
+            const auto waitIo = [&](bool writing, Clock::time_point deadline) {
+                while (Clock::now() < deadline) {
+                    const auto now = Clock::now();
+                    if (now >= deadline) break;
+                    const auto us = std::chrono::ceil<std::chrono::microseconds>(deadline - now).count();
+                    timeval timeout{};
+                    timeout.tv_sec = static_cast<long>(us / 1000000);
+                    timeout.tv_usec = static_cast<long>(us % 1000000);
+                    fd_set io, errors;
+                    FD_ZERO(&io); FD_SET(session.value, &io);
+                    FD_ZERO(&errors); FD_SET(session.value, &errors);
+                    const int rc = select(0, writing ? nullptr : &io,
+                                          writing ? &io : nullptr, &errors, &timeout);
+                    if (rc == SOCKET_ERROR || FD_ISSET(session.value, &errors))
+                        serialReject(false, "session select failed");
+                    if (rc > 0) return true;
+                }
+                return false;
+            };
+
+            // MSG_PEEK preserves any unexpected bytes for evidence. A positive
+            // capacity is mandatory; WSAEWOULDBLOCK means no pending activity now.
+            enum class Pending { Idle, Eof };
+            const auto pending = [&](const char* stage, bool eofAllowed,
+                                     std::optional<Clock::time_point> limit = std::nullopt) {
+                char bytes[4096];
+                const int n = recv(session.value, bytes, sizeof(bytes), MSG_PEEK);
+                const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                const auto at = Clock::now();
+                const bool boundary = limit && at >= *limit;
+                if (n > 0) {
+                    serial.extraBytesObserved += static_cast<std::size_t>(n);
+                    std::cout << "Serial unexpected pending data: stage=" << stage
+                              << "; peeked_bytes=" << n << "; event_ms=" << ms(at) << '\n';
+                    serialReject(!boundary, "unexpected extra response bytes");
+                }
+                if (n == 0) {
+                    std::cout << "Serial EOF: stage=" << stage << "; event_ms=" << ms(at) << '\n';
+                    if (!eofAllowed)
+                        serialReject(!boundary, "connection closed before next request");
+                    serial.eofObserved = true;
+                    serial.eofMs = ms(at);
+                    return Pending::Eof;
+                }
+                if (error == WSAEWOULDBLOCK) return Pending::Idle;
+                std::cout << "Serial pending socket error: stage=" << stage
+                          << "; WSA=" << error << "; event_ms=" << ms(at) << '\n';
+                serialReject(error == WSAECONNRESET && !boundary, "session pending socket error");
+                return Pending::Idle; // serialReject throws
+            };
+
+            const std::string authority = "127.0.0.1:" + std::to_string(port);
+            const std::string payload =
+                R"({"requestId":"rs09-serial-001","roomId":"room-01","startsAt":"2027-01-15T08:00:00.000Z","endsAt":"2027-01-15T09:00:00.000Z","label":"RS09 Serial"})";
+            const std::string post = "POST /api/bookings HTTP/1.1\r\nHost: " + authority +
+                "\r\nContent-Type: application/json\r\nAccept: application/json\r\nConnection: keep-alive\r\nContent-Length: " +
+                std::to_string(payload.size()) + "\r\n\r\n" + payload;
+            const std::string get = "GET /api/bookings HTTP/1.1\r\nHost: " + authority +
+                "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+
+            const auto sendRequest = [&](bool isPost, const std::string& message,
+                                         SerialMessage& evidence) {
+                const char* method = isPost ? "POST" : "GET";
+                if (isPost && ++serial.postAttempts != 1)
+                    serialReject(true, "POST retry attempt prohibited");
+                if (serial.outstanding != 0 ||
+                    (isPost ? (serial.requests != 0 || serial.matchedPairs != 0)
+                            : (serial.requests != 1 || serial.matchedPairs != 1 ||
+                               !serial.post.verified))) {
+                    std::cout << "Serial send guard blocked: method=" << method
+                              << "; outstanding=" << serial.outstanding
+                              << "; matched_pairs=" << serial.matchedPairs
+                              << "; bytes_sent_for_attempt=0\n";
+                    serialReject(true, "request attempted before previous response verified");
+                }
+                if (session.value != originalSocket ||
+                    !sameEndpoint(endpoint(session.value, false), local) ||
+                    !sameEndpoint(endpoint(session.value, true), peer))
+                    serialReject(true, "session identity changed before send");
+                pending(method, false);
+                const auto start = Clock::now();
+                const auto deadline = start + 2000ms;
+                evidence.started = true;
+                evidence.startMs = ms(start);
+                evidence.expectedBytes = message.size();
+                ++serial.outstanding;
+                serial.maxOutstanding = std::max(serial.maxOutstanding, serial.outstanding);
+                std::cout << "Serial request start: method=" << method << "; session_id=1"
+                          << "; event_ms=" << evidence.startMs << "; deadline_ms=2000"
+                          << "; expected_bytes=" << message.size()
+                          << "; body_bytes=" << (isPost ? payload.size() : 0)
+                          << "; outstanding=" << serial.outstanding << '\n';
+                while (evidence.sentBytes < message.size()) {
+                    if (!waitIo(true, deadline) || Clock::now() >= deadline)
+                        serialReject(false, "request send deadline exceeded");
+                    const int n = send(session.value, message.data() + evidence.sentBytes,
+                                       static_cast<int>(message.size() - evidence.sentBytes), 0);
+                    const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                    const auto at = Clock::now();
+                    if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK) continue;
+                    if (n <= 0) {
+                        std::cerr << "Serial send error: method=" << method << "; WSA=" << error << '\n';
+                        serialReject(false, "request send failed");
+                    }
+                    evidence.sentBytes += static_cast<std::size_t>(n);
+                    evidence.sentMs = ms(at);
+                    if (evidence.sentBytes == message.size()) ++serial.requests;
+                    if (at > deadline) serialReject(false, "request send deadline exceeded");
+                }
+                std::cout << "Serial request complete: method=" << method << "; session_id=1"
+                          << "; bytes=" << evidence.sentBytes << "; event_ms=" << evidence.sentMs
+                          << "; request_number=" << serial.requests << '\n';
+                return deadline;
+            };
+
+            const auto receiveReply = [&](const char* method, SerialMessage& evidence,
+                                          Clock::time_point deadline) -> Json {
+                std::string wire;
+                std::optional<ReplyFrame> frame;
+                while (true) {
+                    if (!waitIo(false, deadline) || Clock::now() >= deadline)
+                        serialReject(false, "response deadline exceeded before complete frame");
+                    char buffer[4096];
+                    const auto capacity = std::min(sizeof(buffer), maxResponseBytes - wire.size());
+                    if (capacity == 0) serialReject(true, "response size limit exceeded");
+                    const int n = recv(session.value, buffer, static_cast<int>(capacity), 0);
+                    const int error = n == SOCKET_ERROR ? WSAGetLastError() : 0;
+                    const auto at = Clock::now();
+                    if (n == SOCKET_ERROR && error == WSAEWOULDBLOCK) continue;
+                    if (n == 0) {
+                        std::cout << "Serial incomplete EOF: method=" << method
+                                  << "; bytes=" << wire.size() << "; event_ms=" << ms(at) << '\n';
+                        serialReject(false, "response EOF before complete frame");
+                    }
+                    if (n < 0) {
+                        std::cerr << "Serial receive error: method=" << method << "; WSA=" << error << '\n';
+                        serialReject(false, "response receive failed");
+                    }
+                    wire.append(buffer, static_cast<std::size_t>(n));
+                    evidence.receivedBytes = wire.size();
+                    evidence.lastByteMs = ms(at);
+                    if (at > deadline) serialReject(false, "response deadline exceeded during receive");
+                    if (wire.find('\0') != std::string::npos)
+                        serialReject(true, "raw NUL in response");
+                    if (!frame) {
+                        const auto headerEnd = wire.find("\r\n\r\n");
+                        if (headerEnd != std::string::npos) {
+                            try {
+                                frame = parseFrame(wire, headerEnd);
+                            } catch (const std::exception& error) {
+                                serialReject(true, std::string("invalid response framing: ") + error.what());
+                            }
+                            evidence.status = frame->status;
+                            evidence.headerBytes = frame->bodyStart;
+                            evidence.contentLength = frame->bodyLength;
+                            // parseFrame already validated header names and values.
+                            // Check comma-separated Connection options case-insensitively.
+                            for (auto pos = wire.find("\r\n") + 2; pos < headerEnd;) {
+                                const auto end = wire.find("\r\n", pos);
+                                std::string line = wire.substr(pos, end - pos);
+                                for (char& c : line)
+                                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
+                                const auto colon = line.find(':');
+                                if (line.substr(0, colon) == "connection") {
+                                    std::string_view tokens(line);
+                                    tokens.remove_prefix(colon + 1);
+                                    while (!tokens.empty()) {
+                                        const auto comma = tokens.find(',');
+                                        auto option = tokens.substr(0, comma);
+                                        while (!option.empty() && (option.front() == ' ' || option.front() == '\t'))
+                                            option.remove_prefix(1);
+                                        while (!option.empty() && (option.back() == ' ' || option.back() == '\t'))
+                                            option.remove_suffix(1);
+                                        if (option == "close") evidence.closeDeclared = true;
+                                        if (comma == std::string_view::npos) break;
+                                        tokens.remove_prefix(comma + 1);
+                                    }
+                                }
+                                pos = end + 2;
+                            }
+                            if (!frame->usesContentLength)
+                                serialReject(true, "response missing supported Content-Length");
+                        }
+                    }
+                    if (!frame || wire.size() < frame->bodyStart + frame->bodyLength) {
+                        if (wire.size() == maxResponseBytes)
+                            serialReject(true, "response size limit exceeded before complete frame");
+                        continue;
+                    }
+                    evidence.complete = true;
+                    evidence.completeMs = ms(at);
+                    ++serial.completedResponses;
+                    std::cout << "Serial response complete: method=" << method << "; session_id=1"
+                              << "; HTTP=" << frame->status << "; header_bytes=" << frame->bodyStart
+                              << "; Content-Length=" << frame->bodyLength
+                              << "; frame_bytes=" << frame->bodyStart + frame->bodyLength
+                              << "; received_bytes=" << wire.size()
+                              << "; event_ms=" << evidence.completeMs
+                              << "; request_elapsed_ms=" << evidence.completeMs - evidence.startMs
+                              << "; completed_responses=" << serial.completedResponses << '\n';
+                    if (wire.size() != frame->bodyStart + frame->bodyLength) {
+                        serial.extraBytesObserved += wire.size() - frame->bodyStart - frame->bodyLength;
+                        serialReject(true, "unexpected extra response bytes");
+                    }
+                    // Reject duplicate JSON keys instead of silently overwriting.
+                    bool duplicateKey = false;
+                    std::vector<std::vector<std::string>> keys;
+                    const auto callback = [&](int, Json::parse_event_t event, Json& parsed) {
+                        if (event == Json::parse_event_t::object_start) keys.emplace_back();
+                        else if (event == Json::parse_event_t::object_end) keys.pop_back();
+                        else if (event == Json::parse_event_t::key && !keys.empty()) {
+                            const auto key = parsed.get<std::string>();
+                            auto& current = keys.back();
+                            if (std::find(current.begin(), current.end(), key) != current.end())
+                                duplicateKey = true;
+                            current.push_back(key);
+                        }
+                        return true;
+                    };
+                    auto result = Json::parse(wire.begin() + frame->bodyStart, wire.end(),
+                                              callback, false);
+                    if (result.is_discarded() || duplicateKey)
+                        serialReject(true, "invalid or ambiguous response JSON");
+                    if (Clock::now() > deadline)
+                        serialReject(false, "response verification deadline exceeded");
+                    return result;
+                }
+            };
+
+            const auto matchPair = [&](SerialMessage& evidence, const char* method,
+                                       Clock::time_point deadline) {
+                if (evidence.verified) {
+                    ++serial.duplicatePairs;
+                    serialReject(true, "duplicate matched pair");
+                }
+                if (!evidence.complete || serial.outstanding != 1 ||
+                    serial.completedResponses != serial.matchedPairs + 1 ||
+                    serial.requests != serial.matchedPairs + 1)
+                    serialReject(true, "request/response pairing contradiction");
+                const auto at = Clock::now();
+                if (at > deadline) serialReject(false, "pair verification deadline exceeded");
+                evidence.verified = true;
+                evidence.verifiedMs = ms(at);
+                ++serial.matchedPairs;
+                --serial.outstanding;
+                std::cout << "Serial pair verified: method=" << method << "; session_id=1"
+                          << "; event_ms=" << evidence.verifiedMs
+                          << "; matched_pairs=" << serial.matchedPairs
+                          << "; outstanding=" << serial.outstanding << '\n';
+            };
+
+            const auto postDeadline = sendRequest(true, post, serial.post);
+            const auto postJson = receiveReply("POST", serial.post, postDeadline);
+            if (serial.post.status != 201)
+                serialReject(true, "POST did not return HTTP 201");
+            if (!postJson.is_object() || postJson.size() != 1 ||
+                !postJson.contains("booking") || !postJson["booking"].is_object())
+                serialReject(true, "POST booking object missing");
+            const auto& booking = postJson["booking"];
+            if (booking.size() != 6 || !booking.contains("createdAt") ||
+                !booking["createdAt"].is_string() ||
+                !serialUtc(booking["createdAt"].get<std::string>()) ||
+                booking.value("id", Json{}) != "rs09-serial-001" ||
+                booking.value("roomId", Json{}) != "room-01" ||
+                booking.value("startsAt", Json{}) != "2027-01-15T08:00:00.000Z" ||
+                booking.value("endsAt", Json{}) != "2027-01-15T09:00:00.000Z" ||
+                booking.value("label", Json{}) != "RS09 Serial")
+                serialReject(true, "POST booking fields or createdAt mismatch");
+            serialPostBooking = booking;
+            if (Clock::now() > postDeadline)
+                serialReject(false, "POST verification deadline exceeded");
+            matchPair(serial.post, "POST", postDeadline);
+            std::cout << "Serial POST booking: " << booking.dump() << '\n';
+
+            // Check both actual socket state and the immutable original tuple,
+            // including the reversed owner rows, before committing to GET.
+            pending("before GET", false);
+            if (serial.post.closeDeclared)
+                serialReject(true, "POST response declared Connection: close");
+            if (!ownsSession()) serialReject(false, "pre-GET TCP ownership uncertain");
+            verifyProcess();
+            logIdentity("before GET");
+            serial.sameConnection = true;
+            const auto getDeadline = sendRequest(false, get, serial.get);
+            if (serial.get.startMs < serial.post.verifiedMs ||
+                serial.get.startMs < serial.post.completeMs)
+                serialReject(true, "GET started before POST verification");
+            if (serial.get.startMs == serial.post.verifiedMs)
+                serialReject(false, "GET start ordering clock resolution insufficient");
+            const auto getJson = receiveReply("GET", serial.get, getDeadline);
+            if (serial.get.status != 200)
+                serialReject(true, "GET did not return HTTP 200");
+            if (!getJson.is_object() || getJson.size() != 1 ||
+                !getJson.contains("bookings") || !getJson["bookings"].is_array() ||
+                getJson["bookings"].size() != 1)
+                serialReject(true, "GET booking count or shape mismatch");
+            if (getJson["bookings"][0] != *serialPostBooking)
+                serialReject(true, "GET booking differs from POST booking");
+            serialGetBooking = getJson["bookings"][0];
+            if (Clock::now() > getDeadline)
+                serialReject(false, "GET verification deadline exceeded");
+            matchPair(serial.get, "GET", getDeadline);
+            std::cout << "Serial GET booking: " << serialGetBooking->dump() << '\n';
+
+            // GET framing is already complete. EOF does not establish frame
+            // completion; it only ends extra-byte observation. Otherwise use
+            // the remaining portion of GET's original deadline.
+            while (true) {
+                const bool atBoundary = Clock::now() >= getDeadline;
+                if (pending("after GET", true, getDeadline) == Pending::Eof) break;
+                if (atBoundary) break;
+                if (!waitIo(false, getDeadline)) {
+                    pending("GET deadline boundary", true, getDeadline);
+                    break;
+                }
+            }
+            serial.extraObservationMs = ms(Clock::now());
+            serial.extraObservation = true;
+            std::cout << "Serial extra-response observation: PASS; extra_bytes="
+                      << serial.extraBytesObserved << "; EOF=" << (serial.eofObserved ? "YES" : "NO")
+                      << "; observation_end_ms=" << serial.extraObservationMs;
+            if (serial.eofObserved) std::cout << "; eof_ms=" << serial.eofMs;
+            else std::cout << "; eof_ms=NOT OBSERVED";
+            std::cout << '\n';
+            verifyProcess();
+            serial.processAfter = true;
+            std::cout << "Serial owned backend after session: PASS; PID=" << child.dwProcessId << '\n';
         };
 
         // RS-09 Items 4, 5 and 6: shared, in-process loopback relay, one request.
@@ -1883,7 +2442,10 @@ int wmain(int argc, wchar_t* argv[])
             }
         };
 
-        if (relayMode) {
+        if (serialPostGet) {
+            std::cout << std::setprecision(12);
+            runSerial();
+        } else if (relayMode) {
             runSegmented();
         } else {
             request("/api/rooms", nlohmann::json::parse(R"({"rooms":[{"id":"room-01","name":"Room 1"}]})"), roomsReply);
@@ -1957,7 +2519,7 @@ int wmain(int argc, wchar_t* argv[])
                         roomsAfter500Reply);
                 }
             }
-        } else if (!relayMode) {
+        } else if (!relayMode && !serialPostGet) {
             if (roomsReply.complete &&
                 roomsReply.trusted &&
                 socketCleanupOk) {
@@ -2153,7 +2715,45 @@ int wmain(int argc, wchar_t* argv[])
         }
         std::cout << '\n';
     };
-    if (relayMode) {
+    if (serialPostGet) {
+        const auto messageSummary = [](const char* method, const SerialMessage& m) {
+            std::cout << "Serial message evidence: method=" << method
+                      << "; started=" << (m.started ? "YES" : "NO")
+                      << "; request_bytes=" << m.sentBytes
+                      << "; expected_request_bytes=" << m.expectedBytes
+                      << "; response_bytes=" << m.receivedBytes
+                      << "; complete=" << (m.complete ? "YES" : "NO")
+                      << "; verified=" << (m.verified ? "YES" : "NO");
+            if (m.status) std::cout << "; HTTP=" << m.status
+                                   << "; header_bytes=" << m.headerBytes
+                                   << "; Content-Length=" << m.contentLength
+                                   << "; ConnectionClose=" << (m.closeDeclared ? "YES" : "NO");
+            else std::cout << "; HTTP=NOT OBSERVED";
+            if (m.started) std::cout << "; start_ms=" << m.startMs;
+            if (m.sentBytes) std::cout << "; last_send_ms=" << m.sentMs;
+            if (m.receivedBytes) std::cout << "; last_byte_ms=" << m.lastByteMs;
+            if (m.complete) std::cout << "; complete_ms=" << m.completeMs;
+            if (m.verified) std::cout << "; verified_ms=" << m.verifiedMs;
+            std::cout << '\n';
+        };
+        messageSummary("POST", serial.post);
+        messageSummary("GET", serial.get);
+        std::cout << "Serial session counters: Connections=" << serial.connections
+                  << "; Requests=" << serial.requests
+                  << "; CompletedResponses=" << serial.completedResponses
+                  << "; MatchedPairs=" << serial.matchedPairs
+                  << "; MaxOutstanding=" << serial.maxOutstanding
+                  << "; Outstanding=" << serial.outstanding
+                  << "; POST=" << (serial.post.status ? std::to_string(serial.post.status) : "NOT OBSERVED")
+                  << "; GET=" << (serial.get.status ? std::to_string(serial.get.status) : "NOT OBSERVED")
+                  << "; Reconnects=" << (serial.connectAttempts ? serial.connectAttempts - 1 : 0)
+                  << "; POSTRetries=" << (serial.postAttempts ? serial.postAttempts - 1 : 0)
+                  << "; DuplicatePairs=" << serial.duplicatePairs
+                  << "; ExtraBytesObserved=" << serial.extraBytesObserved
+                  << "; session_ms=" << serial.sessionMs
+                  << "; SameConnection=" << (serial.sameConnection ? "YES" : "NOT VERIFIED")
+                  << "; AutomaticAction=NONE\n";
+    } else if (relayMode) {
         std::cout << relayLabel << " evidence before process cleanup: "
                   << (relayEvidence ? "PASS" :
                       (relayKnownFailure ? "FAIL" : "INCONCLUSIVE")) << '\n';
@@ -2184,6 +2784,17 @@ int wmain(int argc, wchar_t* argv[])
         const DWORD cleanupEntryState =
             WaitForSingleObject(child.hProcess, 0);
 
+        if (serialPostGet) {
+            BOOL inJob = FALSE;
+            serial.aliveAtCleanup = cleanupEntryState == WAIT_TIMEOUT &&
+                GetProcessId(child.hProcess) == child.dwProcessId &&
+                job != nullptr && IsProcessInJob(child.hProcess, job, &inJob) && inJob;
+            if (cleanupEntryState == WAIT_OBJECT_0) serial.knownFailure = true;
+            std::cout << "Serial owned process before cleanup: "
+                      << (serial.aliveAtCleanup ? "PASS" :
+                          (cleanupEntryState == WAIT_OBJECT_0 ? "FAIL" : "INCONCLUSIVE"))
+                      << "; original_handle_PID=" << GetProcessId(child.hProcess) << '\n';
+        }
         if (relayMode) {
             relayAliveAtCleanup = cleanupEntryState == WAIT_TIMEOUT;
             if ((incompleteResponse || silentNoResponse) && relayAliveAtCleanup) {
@@ -2231,6 +2842,18 @@ int wmain(int argc, wchar_t* argv[])
 
         if (processExited) {
             std::cout << "Owned child exit confirmed: PASS\n";
+            if (serialPostGet && serial.aliveAtCleanup) {
+                DWORD cleanupExitCode = 0;
+                if (GetExitCodeProcess(child.hProcess, &cleanupExitCode)) {
+                    serial.exitCodeVerified = cleanupExitCode == 99;
+                    if (!serial.exitCodeVerified) serial.knownFailure = true;
+                    std::cout << "Serial cleanup exit code: " << cleanupExitCode
+                              << "; expected=99; " << (serial.exitCodeVerified ? "PASS" : "FAIL")
+                              << '\n';
+                } else {
+                    std::cerr << "Serial cleanup exit code: INCONCLUSIVE\n";
+                }
+            }
             if (relayMode && relayAliveAtCleanup) {
                 DWORD cleanupExitCode = 0;
                 if (GetExitCodeProcess(child.hProcess, &cleanupExitCode)) {
@@ -2304,6 +2927,9 @@ int wmain(int argc, wchar_t* argv[])
 
     if (!processExited) {
         std::cerr << "Database retained: process exit uncertain\n";
+        if (serialPostGet)
+            std::cerr << "RS09 Serial POST GET: "
+                      << (serial.knownFailure || !socketCleanupOk ? "FAIL" : "INCONCLUSIVE") << '\n';
         if (relayMode) {
             std::cerr << relayTitle << ": "
                       << (relayKnownFailure || !socketCleanupOk ? "FAIL" : "INCONCLUSIVE")
@@ -2390,6 +3016,58 @@ int wmain(int argc, wchar_t* argv[])
                 << "Post-test database verification: NOT RUN\n";
         }
     }
+    if (serialPostGet && serial.initialDb && processExited && ownsDatabaseFiles) {
+        try {
+            SqliteBookingRepository reopened({(root / "booking.db").u8string(),
+                                              2000ms, SqliteOpenMode::OpenExisting});
+            const auto roomsResult = reopened.listRooms();
+            const auto snapshotResult = reopened.snapshot();
+            const auto* rooms = std::get_if<std::vector<Room>>(&roomsResult);
+            const auto* snapshot = std::get_if<BookingSnapshot>(&snapshotResult);
+            const bool roomsMatch = rooms && rooms->size() == 1 &&
+                rooms->front().id == "room-01" && rooms->front().name == "Room 1";
+            std::cout << "Serial database reopen: " << (rooms && snapshot ? "PASS" : "INCONCLUSIVE") << '\n';
+            if (rooms) std::cout << "FinalRooms=" << rooms->size() << '\n';
+            if (snapshot) std::cout << "FinalBookings=" << snapshot->bookings.size() << '\n';
+            std::cout << "Serial post-test room verification: "
+                      << (!rooms ? "INCONCLUSIVE" : (roomsMatch ? "PASS" : "FAIL")) << '\n';
+            if (rooms && !roomsMatch) serial.knownFailure = true;
+            bool postMatches = false, getMatches = false;
+            if (snapshot && snapshot->bookings.size() == 1) {
+                const auto& actual = snapshot->bookings.front();
+                const auto matches = [&](const nlohmann::json& expected) {
+                    const auto start = serialUtc(expected.at("startsAt").get<std::string>());
+                    const auto end = serialUtc(expected.at("endsAt").get<std::string>());
+                    const auto created = serialUtc(expected.at("createdAt").get<std::string>());
+                    return start && end && created &&
+                        actual.id == expected.at("id").get<std::string>() &&
+                        actual.roomId == expected.at("roomId").get<std::string>() &&
+                        actual.interval.start == *start && actual.interval.end == *end &&
+                        actual.syntheticLabel == expected.at("label").get<std::string>() &&
+                        actual.createdAt == *created;
+                };
+                postMatches = serialPostBooking && matches(*serialPostBooking);
+                getMatches = serialGetBooking && matches(*serialGetBooking);
+                std::cout << "Serial stored booking: id=" << actual.id
+                          << "; roomId=" << actual.roomId
+                          << "; startsAt_epoch_ms=" << actual.interval.start.time_since_epoch().count()
+                          << "; endsAt_epoch_ms=" << actual.interval.end.time_since_epoch().count()
+                          << "; label=" << actual.syntheticLabel
+                          << "; createdAt_epoch_ms=" << actual.createdAt.time_since_epoch().count()
+                          << '\n';
+            }
+            if (snapshot && ((serialPostBooking && !postMatches) ||
+                             (serialGetBooking && !getMatches) || snapshot->bookings.size() > 1))
+                serial.knownFailure = true;
+            std::cout << "Serial stored booking versus POST: "
+                      << (!snapshot || !serialPostBooking ? "INCONCLUSIVE" : (postMatches ? "PASS" : "FAIL")) << '\n';
+            std::cout << "Serial stored booking versus GET: "
+                      << (!snapshot || !serialGetBooking ? "INCONCLUSIVE" : (getMatches ? "PASS" : "FAIL")) << '\n';
+            serial.databaseVerified = roomsMatch && postMatches && getMatches;
+        } catch (...) {
+            std::cerr << "Serial post-test database verification: INCONCLUSIVE\n";
+        }
+    }
     if (relayMode) {
         if (relayInitialDbVerified && processExited && ownsDatabaseFiles) {
             try {
@@ -2455,6 +3133,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!cleanupOk) {
             std::cerr << "Database file cleanup: FAIL\n";
+            if (serialPostGet) std::cerr << "RS09 Serial POST GET: FAIL\n";
             if (relayMode) std::cerr << relayTitle << ": FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
@@ -2471,6 +3150,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (!fs::remove(root, ec) || ec) {
             std::cerr << "Temporary directory cleanup: FAIL\n";
+            if (serialPostGet) std::cerr << "RS09 Serial POST GET: FAIL\n";
             if (relayMode) std::cerr << relayTitle << ": FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
@@ -2483,6 +3163,7 @@ int wmain(int argc, wchar_t* argv[])
 
         if (ec || remains) {
             std::cerr << "Directory removal verification: FAIL\n";
+            if (serialPostGet) std::cerr << "RS09 Serial POST GET: FAIL\n";
             if (relayMode) std::cerr << relayTitle << ": FAIL\n";
             if (completeHttp500) {
                 std::cerr << "RS09 Complete HTTP 500: FAIL\n";
@@ -2492,6 +3173,23 @@ int wmain(int argc, wchar_t* argv[])
         }
 
         std::cout << "Temporary directory cleanup: PASS\n";
+    }
+    if (serialPostGet) {
+        const bool passed = readinessConfirmed && serial.initialDb && !serial.knownFailure &&
+            serial.connectAttempts == 1 && serial.connections == 1 && serial.postAttempts == 1 &&
+            serial.requests == 2 && serial.completedResponses == 2 && serial.matchedPairs == 2 &&
+            serial.outstanding == 0 && serial.maxOutstanding == 1 && serial.duplicatePairs == 0 &&
+            serial.post.verified && serial.get.verified && serial.post.status == 201 &&
+            serial.get.status == 200 && serial.get.startMs > serial.post.verifiedMs &&
+            serial.sameConnection && serial.extraObservation && serial.extraBytesObserved == 0 &&
+            serial.processAfter && aliveBeforeCleanup && serial.aliveAtCleanup &&
+            serial.exitCodeVerified && serial.databaseVerified && socketCleanupOk &&
+            processCleanupOk && processExited && ownsDirectory && ownsDatabaseFiles;
+        std::cout << "RS09 Serial POST GET: "
+                  << (passed ? "PASS" : (serial.knownFailure || !socketCleanupOk ||
+                                         !processCleanupOk ? "FAIL" : "INCONCLUSIVE"))
+                  << '\n';
+        return passed ? 0 : 1;
     }
     if (relayMode) {
         const bool passed = readinessConfirmed && relayInitialDbVerified &&

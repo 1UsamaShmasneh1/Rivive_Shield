@@ -119,4 +119,14 @@ if(WIN32)
     )
 
     set_tests_properties(RS09_silent_no_response PROPERTIES TIMEOUT 60)
+
+    # RS-09 Item 7 - Serial HTTP/1.1 Session
+    add_test(
+        NAME RS09_serial_post_get
+        COMMAND rs09_healthy_fixture
+            $<TARGET_FILE:BookingBackend>
+            --serial-post-get
+    )
+
+    set_tests_properties(RS09_serial_post_get PROPERTIES TIMEOUT 60)
 endif()
