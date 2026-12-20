@@ -319,11 +319,10 @@ int main() {
             record.incident.evidence.clear();
             };
         const auto result = run(executor);
-        const auto* value = std::get_if<ExecutionResult>(&result);
         check("missing evidence with evidenceRefs after claim is Uncertain without retry",
-            ready && value && value->outcome == ExecutionOutcome::Uncertain &&
-            !value->resultingProcess && error(run(executor)) && spy.mutations == 1 &&
-            !spy.outOfOrder && store.claims == 1 && store.commits == 1);
+            ready && error(result) && std::get<Error>(result).code == ErrorCode::OutcomeUncertain &&
+            error(run(executor)) && spy.mutations == 0 && spy.stops == 0 &&
+            store.claims == 1 && store.commits == 1);
     }
     {
         MemoryStore store;
@@ -331,14 +330,16 @@ int main() {
         RepairExecutor executor(spy, store, policy, clock);
         const bool ready = prepare(store);
         store.afterCommit = [](IncidentRecord& record, DispatchReceipt&) {
-            ++record.incident.plans.back().expectedProcess.generation;
+            auto& ev = record.incident.evidence.front();
+            if (auto* obs = std::get_if<ProcessObservation>(&ev.observation)) {
+                ++obs->identity.generation;
+            }
             };
         const auto result = run(executor);
-        const auto* value = std::get_if<ExecutionResult>(&result);
         check("mutated ProcessIdentity.generation with same id is Uncertain without retry",
-            ready && value && value->outcome == ExecutionOutcome::Uncertain &&
-            !value->resultingProcess && error(run(executor)) && spy.mutations == 1 &&
-            !spy.outOfOrder && store.claims == 1 && store.commits == 1);
+            ready && error(result) && std::get<Error>(result).code == ErrorCode::OutcomeUncertain &&
+            error(run(executor)) && spy.mutations == 0 && spy.stops == 0 &&
+            store.claims == 1 && store.commits == 1);
     }
 
     {
@@ -358,5 +359,4 @@ int main() {
     }
     std::cout << "Isolated dispatch: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
-}
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <unordered_set>
 
 namespace rivive::p3_draft {
 
@@ -24,8 +25,6 @@ namespace rivive::p3_draft {
         if (planId.empty() || approvalId.empty() || attemptId.empty() || incidentId.empty())
             return Error{ ErrorCode::InvalidArgument, "Missing execution identity." };
 
-        // There is no caller-supplied attempt/receipt. Require a fresh committed
-        // Prepared read before even asking for the single-use CAS.
         const auto loaded = repository_.load(incidentId);
         if (const auto* error = std::get_if<Error>(&loaded)) return *error;
         const auto& before = std::get<IncidentRecord>(loaded);
@@ -78,8 +77,6 @@ namespace rivive::p3_draft {
         if (const auto* error = std::get_if<Error>(&gate)) return *error;
         if (expired()) return Error{ ErrorCode::Expired, "Expired before claim." };
 
-        // Only this invocation's successful CAS can grant authority. Never look
-        // up a receipt to recover from an error, even if the write may have landed.
         const auto claimed = repository_.claimDispatch(incidentId, attemptId, before.recordVersion, claimTime);
         if (const auto* error = std::get_if<Error>(&claimed)) return *error;
         const auto& receipt = std::get<DispatchReceipt>(claimed);
@@ -95,30 +92,85 @@ namespace rivive::p3_draft {
             after->attempts.back().id != attemptId ||
             after->attempts.back().preparedAt != attempt.preparedAt) return uncertain;
 
-        // The same lookup key must not hide a swapped target, plan or decision.
-        const auto sameTarget = [&](const ProcessIdentity& id) {
-            const auto& expected = plan.expectedProcess;
-            return id.controllerSessionId == expected.controllerSessionId &&
-                id.generation == expected.generation && id.processId == expected.processId &&
-                id.creationToken == expected.creationToken;
+        const auto sameIdentity = [](const ProcessIdentity& lhs, const ProcessIdentity& rhs) {
+            return lhs.controllerSessionId == rhs.controllerSessionId &&
+                lhs.generation == rhs.generation && lhs.processId == rhs.processId &&
+                lhs.creationToken == rhs.creationToken;
             };
+        const auto sameObservation = [&](const ProcessObservation& lhs, const ProcessObservation& rhs) {
+            return sameIdentity(lhs.identity, rhs.identity) &&
+                lhs.state == rhs.state &&
+                lhs.observedAt == rhs.observedAt &&
+                lhs.exitCode == rhs.exitCode &&
+                lhs.controllerRequestedStop == rhs.controllerRequestedStop;
+            };
+        const auto sameTarget = [&](const ProcessIdentity& id) {
+            return sameIdentity(id, plan.expectedProcess);
+            };
+
         const auto& stored = after->incident.plans.back();
         const auto& decision = after->incident.approvals.back();
+
+        const auto validateEvidence = [&]() -> bool {
+            if (stored.evidenceRefs.empty() || stored.evidenceRefs != plan.evidenceRefs) return false;
+            std::unordered_set<std::string> seenRefs;
+            seenRefs.reserve(stored.evidenceRefs.size());
+            for (const auto& refId : stored.evidenceRefs) {
+                if (refId.empty() || !seenRefs.insert(refId).second) return false;
+
+                const auto beforeCount = std::count_if(
+                    incident.evidence.begin(), incident.evidence.end(),
+                    [&](const auto& ev) { return ev.id == refId; });
+                const auto afterCount = std::count_if(
+                    after->incident.evidence.begin(), after->incident.evidence.end(),
+                    [&](const auto& ev) { return ev.id == refId; });
+                if (beforeCount != 1 || afterCount != 1) return false;
+
+                const auto beforeIt = std::find_if(
+                    incident.evidence.begin(), incident.evidence.end(),
+                    [&](const auto& ev) { return ev.id == refId; });
+                const auto afterIt = std::find_if(
+                    after->incident.evidence.begin(), after->incident.evidence.end(),
+                    [&](const auto& ev) { return ev.id == refId; });
+                if (beforeIt == incident.evidence.end() || afterIt == after->incident.evidence.end())
+                    return false;
+
+                if (beforeIt->kind != afterIt->kind || beforeIt->observedAt != afterIt->observedAt)
+                    return false;
+
+                if (beforeIt->kind == EvidenceKind::Process) {
+                    const auto* beforeObs = std::get_if<ProcessObservation>(&beforeIt->observation);
+                    const auto* afterObs = std::get_if<ProcessObservation>(&afterIt->observation);
+                    if (!beforeObs || !afterObs || !sameObservation(*beforeObs, *afterObs))
+                        return false;
+                }
+            }
+            return true;
+            };
+
+        if (now_() >= stored.expiresAt) return uncertain;
+        if (!validateEvidence()) return uncertain;
+
         if (stored.id != planId || stored.revision != plan.revision || stored.action != plan.action ||
-            !sameTarget(stored.expectedProcess) || stored.evidenceRefs != plan.evidenceRefs ||
+            !sameTarget(stored.expectedProcess) ||
             stored.explanation != plan.explanation || stored.createdAt != plan.createdAt ||
             stored.expiresAt != plan.expiresAt || decision.id != approvalId ||
             decision.operatorLabel != approval.operatorLabel || decision.decidedAt != approval.decidedAt ||
-            expired()) return uncertain;
+            expired()) {
+            return uncertain;
+        }
 
         const auto live = target_.observe();
         const auto* observation = std::get_if<ProcessObservation>(&live);
-        if (!observation || observation->controllerRequestedStop || observation->exitCode) return uncertain;
+        if (!observation || observation->controllerRequestedStop || observation->exitCode)
+            return uncertain;
         const auto report = rs25::revalidateAfterConfirmedClaim({
             { after->incident, after->recordVersion, incident.revision, after->attempts, true },
             attemptId, planId, plan.revision, approvalId,{ receipt, true },{ *observation, true }, now_() });
         if (!report.valid || report.validatedAction != plan.action || !report.validatedTarget ||
             !sameTarget(*report.validatedTarget) || expired()) return uncertain;
+        if (!sameTarget(observation->identity) ||
+            !sameIdentity(observation->identity, *report.validatedTarget)) return uncertain;
 
         const auto command = target_.forceStop(*report.validatedTarget, deadline);
         if (const auto* error = std::get_if<Error>(&command))
