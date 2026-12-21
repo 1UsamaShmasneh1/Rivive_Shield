@@ -1,0 +1,7 @@
+add_executable(rs24_w13_tests UncertainCommitTests.cpp)
+target_compile_features(rs24_w13_tests PRIVATE cxx_std_17)
+target_compile_options(rs24_w13_tests PRIVATE /W4 /WX /permissive-)
+target_link_libraries(rs24_w13_tests PRIVATE rs24_review_booking rs24_review_core)
+add_test(NAME RS24_W13_booking_uncertain_commit COMMAND rs24_w13_tests --case booking)
+add_test(NAME RS24_W13_incident_uncertain_commit COMMAND rs24_w13_tests --case incident)
+set_tests_properties(RS24_W13_booking_uncertain_commit RS24_W13_incident_uncertain_commit PROPERTIES TIMEOUT 60)
