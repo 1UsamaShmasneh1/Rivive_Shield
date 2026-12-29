@@ -1,0 +1,5 @@
+BookingWeb/*.html text eol=lf
+BookingWeb/*.css text eol=lf
+BookingWeb/*.jsx text eol=lf
+BookingWeb/*.mjs text eol=lf
+BookingBackend/*.cpp text eol=lf

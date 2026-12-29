@@ -1,0 +1,1 @@
+{"name":"rivive-booking-time-review","private":true,"type":"module","scripts":{"test":"node --test","build":"node build.mjs","start":"node serve.mjs"},"dependencies":{"esbuild":"0.28.2","react":"19.3.1","react-dom":"19.3.1"}}

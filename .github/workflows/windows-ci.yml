@@ -1,0 +1,43 @@
+name: Windows x64 booking build and persistence
+on:
+  push:
+    branches: [release/rs26-6253494]
+permissions:
+  contents: read
+concurrency:
+  group: rs26-booking-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify release source identities
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $backend = git rev-parse HEAD:RiviveShieldWorkspace/BookingBackend
+          $header = git rev-parse HEAD:docs/design-proposals/Rivive_Shield_UML_Proposal_P3/contracts/p3_draft.hpp
+          if ($backend -cne 'a5c51e8d061a2ba419ed0aa3132b73d8a1a91292' -or $header -cne '60445ce1fe1975f005f97b7e3b1460de4d834cc5') { throw 'Source mismatch' }
+          Write-Output "BookingBackend tree $backend"
+          Write-Output "Reviewed contract $header"
+      - name: Check out reviewed vcpkg baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: microsoft/vcpkg
+          ref: 8f363bdc11359ede4bc51e5eb32a2617538049c8
+          path: .ci-vcpkg
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Python for the synthetic runtime smoke
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Build Windows x64, run CTest and exercise BookingBackend
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          ./scripts/Test-BookingCI.ps1 -Root $PWD.Path -PythonExecutable $python -VcpkgRoot (Join-Path $PWD ".ci-vcpkg") -BuildDirectory (Join-Path $env:RUNNER_TEMP "rs26-windows-x64")
