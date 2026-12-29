@@ -38,7 +38,7 @@ if (!$Installed) {
 }
 & cmake -S $src -B $BuildDirectory -G Ninja "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_TOOLCHAIN_FILE=$VcpkgRoot/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DRIVIVE_BUILD_APP=ON -DRIVIVE_RS20=ON -DBUILD_TESTING=ON @extra
 Assert-RS26Command 'CMake'
-& cmake --build $BuildDirectory --parallel 4 --target BookingBackend RiviveShield BookingHttpTests BookingSqliteIntegrationTests rs24_booking_tests
+& cmake --build $BuildDirectory --parallel 4 --target BookingBackend RiviveShield BookingHttpTests BookingSqliteIntegrationTests rs24_booking_tests rs14_view_checks
 Assert-RS26Command 'x64 Release'
 foreach($name in @('BookingBackend.exe','RiviveShield.exe','web/index.html','web/client.js','web/style.css')){
     $path=Join-Path $bundle $name
@@ -55,4 +55,15 @@ Assert-RS26Command 'CTest'
 if ($xml.testsuite.testcase.Count -ne 19 -or $xml.SelectNodes('//testcase/failure | //testcase/skipped | //testcase/error').Count) {throw 'Missing or skipped test'}
 & $PythonExecutable -B -I $smoke --backend (Join-Path $bundle 'BookingBackend.exe') --schema $schema
 Assert-RS26Command 'Booking smoke'
-Write-Output 'PASS RS26 Windows booking CI scope, desktop linked only'
+Write-Output 'PASS RS26 booking tests and runtime smoke'
+
+# Exercise the real wx controls separately from the 19 booking tests.
+$viewReport=Join-Path $BuildDirectory 'rs12-view.xml'
+& ctest --test-dir $BuildDirectory -C Release -R '^rs14_view_updates$' --verbose --no-tests=error --output-junit $viewReport
+Assert-RS26Command 'RS12 desktop view'
+[xml]$view=Get-Content -Raw -LiteralPath $viewReport
+if ($view.SelectNodes('//testcase[@name="rs14_view_updates"]').Count -ne 1 -or
+    $view.SelectNodes('//testcase/failure | //testcase/skipped | //testcase/error').Count) {
+    throw 'Missing, failed or skipped desktop view test'
+}
+Write-Output 'PASS RS12 desktop diagnosis and recovery display'

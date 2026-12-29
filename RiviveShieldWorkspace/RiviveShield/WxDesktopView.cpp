@@ -165,7 +165,7 @@ Status WxDesktopView::create() {
     canvas->SetBackgroundColour(base);
     label(canvas, "Product", "Rivive", text);
     label(canvas, "Brand", "Shield", wxColour("#AA79FF"));
-    label(canvas, "Subtitle", "Core-controlled incident recovery", wxColour("#BAC5E3"));
+    label(canvas, "Subtitle", "Rule-based diagnosis   /   Operator-approved recovery", wxColour("#BAC5E3"));
     auto* online = box(canvas, "ConnectionBadge", wxColour("#12372F"));
     label(online, "Connection", "CONNECTING", wxColour("#77F6CD"));
     label(canvas, "Footer", "", muted);
@@ -417,7 +417,7 @@ Status WxDesktopView::create() {
         write("History", 22, 118, hw-40, 13);
         write("HistoryNote", 16, 215, hw-28, 11);
         shell->FindWindow("Footer")->SetLabel(narrow ?
-            "Local session   /   Closing this window leaves booking running." :
+            "Local rule-based diagnosis   /   Closing leaves booking running." :
             "Windows x64   /   Local rule-based diagnosis   /   Closing this window leaves booking running.   /   Screen design by Rawaa Hagrs");
         write("Footer", left+1, narrow ? 1561 : 733, width-4, 12);
         shell->Refresh(false);
@@ -475,14 +475,61 @@ void WxDesktopView::render(const OperatorView& view) {
         if (gmtime_s(&fields, &time) != 0) return wxString("Time unknown");
         return wxString::Format("%02d:%02d:%02d", fields.tm_hour, fields.tm_min, fields.tm_sec);
     };
-    const auto state = [&view](IncidentStatus s) -> wxString {
-        switch (s) {
+    // Keep every success label consistent with the saved verification summary.
+    // The core owns authorization and the full provenance checks.
+    const auto confirmedRecovery = [&view](const IncidentRecord& record) {
+        const auto& incident = record.incident;
+        if (!view.durable || !record.recordVersion || incident.status != IncidentStatus::Recovered ||
+            incident.plans.empty() || incident.approvals.empty() ||
+            record.attempts.empty() || record.executions.empty() || record.verifications.empty()) return false;
+        const auto& plan = incident.plans.back();
+        const auto& approval = incident.approvals.back();
+        const auto& attempt = record.attempts.back();
+        const auto& execution = record.executions.back();
+        const auto& proof = record.verifications.back();
+        if (plan.action != ActionId::StartStoppedOwnedTarget || plan.incidentId != incident.id ||
+            approval.decision != ApprovalDecision::Approve || approval.incidentId != incident.id ||
+            approval.planId != plan.id || approval.planRevision != plan.revision ||
+            approval.id.empty() || attempt.approvalId != approval.id ||
+            attempt.planId != plan.id || attempt.planRevision != plan.revision ||
+            attempt.id.empty() || attempt.incidentId != incident.id || !attempt.dispatchClaimedAt ||
+            attempt.status != AttemptStatus::Succeeded || execution.attemptId != attempt.id ||
+            execution.outcome != ExecutionOutcome::Applied || !execution.resultingProcess ||
+            execution.resultingProcess->state != ProcessState::Running || proof.attemptId != attempt.id ||
+            proof.processCheck != CheckOutcome::Passed || proof.databaseCheck != CheckOutcome::Passed ||
+            proof.functionalCheck != CheckOutcome::Passed || proof.evidence.size() != 3) return false;
+        const auto& fresh = execution.resultingProcess->identity;
+        if (fresh.controllerSessionId != plan.expectedProcess.controllerSessionId ||
+            fresh.generation <= plan.expectedProcess.generation) return false;
+        const auto sameGeneration = [](const ProcessIdentity& a, const ProcessIdentity& b) {
+            return a.controllerSessionId == b.controllerSessionId && a.generation == b.generation &&
+                a.processId == b.processId && a.creationToken == b.creationToken;
+        };
+        bool process = false, database = false, functional = false;
+        for (const auto& e : proof.evidence) {
+            if (const auto* p = std::get_if<ProcessObservation>(&e.observation))
+                process = e.kind == EvidenceKind::Process && p->state == ProcessState::Running &&
+                    sameGeneration(p->identity, fresh);
+            else if (const auto* d = std::get_if<DatabaseCheck>(&e.observation))
+                database = e.kind == EvidenceKind::Database && d->writersConfirmedStopped &&
+                    d->integrity == CheckOutcome::Passed && d->foreignKeys == CheckOutcome::Passed &&
+                    sameGeneration(d->checkedGeneration, plan.expectedProcess);
+            else if (const auto* h = std::get_if<HttpObservation>(&e.observation))
+                functional = e.kind == EvidenceKind::Http && h->method == HttpMethod::Get &&
+                    h->outcome == HttpOutcome::Completed && h->statusCode == 200u && !h->captureUncertain &&
+                    h->ownerSnapshot && h->ownerSnapshot->expectedTarget &&
+                    sameGeneration(*h->ownerSnapshot->expectedTarget, fresh);
+        }
+        return process && database && functional;
+    };
+    const auto state = [&confirmedRecovery](const IncidentRecord& record) -> wxString {
+        switch (record.incident.status) {
         case IncidentStatus::Detected: return "Detected";
         case IncidentStatus::Diagnosing: return "Diagnosing";
         case IncidentStatus::AwaitingApproval: return "Awaiting approval";
         case IncidentStatus::Executing: return "Executing";
         case IncidentStatus::Verifying: return "Verifying";
-        case IncidentStatus::Recovered: return view.durable ? "Recovered" : "Outcome unconfirmed";
+        case IncidentStatus::Recovered: return confirmedRecovery(record) ? "Recovered" : "Unconfirmed";
         case IncidentStatus::Declined: return "Declined";
         case IncidentStatus::Unresolved: return "Unresolved";
         case IncidentStatus::NeedsReview: return "Needs review";
@@ -553,7 +600,7 @@ void WxDesktopView::render(const OperatorView& view) {
         const auto& i = record.incident;
         id = safe(i.id);
         detected = "Detected " + utc(i.detectedAt);
-        badge = state(i.status).Upper();
+        badge = state(record).Upper();
         switch (i.kind) {
         case IncidentKind::ProcessExited: title = "Owned booking service unavailable"; break;
         case IncidentKind::HttpErrorResponse: title = "HTTP error response observed"; break;
@@ -563,7 +610,7 @@ void WxDesktopView::render(const OperatorView& view) {
         default: title = "Cause unknown"; break;
         }
         events.push_back(utc(i.detectedAt) + "  Incident detected");
-        incidentDetails = id + "   /   Revision " + number(i.revision) + "\n" + state(i.status) + "\n" + target;
+        incidentDetails = id + "   /   Revision " + number(i.revision) + "\n" + state(record) + "\n" + target;
         const auto firstEvidence = i.evidence.size() > 4 ? i.evidence.size() - 4 : 0;
         for (std::size_t n = firstEvidence; n < i.evidence.size(); ++n) {
             const auto& item = i.evidence[n];
@@ -671,12 +718,13 @@ void WxDesktopView::render(const OperatorView& view) {
     } else {
         shell->FindWindow("Approve")->SetToolTip("");
         action = verifying ? "Check rooms" : "No pending decision";
-        if (current) badge = state(current->incident.status).Upper();
+        if (current) badge = state(*current).Upper();
         if (verifying) alert = "Check rooms sends one read-only GET. No booking will be created.";
         else if (current && current->incident.status == IncidentStatus::NeedsReview)
             alert = "Review the latest evidence. The application will not restart automatically.";
         else if (current && current->incident.status == IncidentStatus::Recovered)
-            alert = "The new process, SQLite and read-only request were verified.";
+            alert = confirmedRecovery(*current) ? "The new process, SQLite and read-only request were verified."
+                                                : "Recovery unconfirmed. Review the saved evidence.";
         else if (current && current->incident.status == IncidentStatus::Declined)
             alert = "Decision saved. No command was issued for this plan.";
     }
@@ -696,7 +744,7 @@ void WxDesktopView::render(const OperatorView& view) {
     const auto flags = static_cast<wxStaticText*>(shell->FindWindow("Alert"));
     flags->SetForegroundColour(view.visibleError || !view.durable ? "#FFCB83" : "#DFC1D9");
     const bool closed = view.durable && current &&
-        (current->incident.status == IncidentStatus::Recovered ||
+        (confirmedRecovery(*current) ||
          current->incident.status == IncidentStatus::Declined ||
          current->incident.status == IncidentStatus::Unresolved);
     put("Current", closed ? "LAST INCIDENT" : current ? "CURRENT INCIDENT" : "NO INCIDENT");
@@ -756,15 +804,11 @@ void WxDesktopView::render(const OperatorView& view) {
             shown.push_back(key);
             ++count;
             const auto outcome = prior.incident.status;
-            const auto result = state(outcome);
+            const auto result = state(prior);
             const bool persisted = view.durable && prior.recordVersion != 0;
             wxString proof = "Inconclusive";
             if (persisted && outcome == IncidentStatus::Declined) proof = "Closure persisted";
-            if (persisted && outcome == IncidentStatus::Recovered && !prior.verifications.empty()) {
-                const auto& v = prior.verifications.back();
-                if (v.processCheck == CheckOutcome::Passed && v.databaseCheck == CheckOutcome::Passed &&
-                    v.functionalCheck == CheckOutcome::Passed) proof = "Verified + persisted";
-            }
+            if (confirmedRecovery(prior)) proof = "Verified + persisted";
             put(indexed("History", count), safe(prior.incident.id));
             put(indexed("Outcome", count), result);
             put(indexed("Final", count), proof);
