@@ -1,0 +1,9 @@
+:root{color-scheme:light dark;font:17px system-ui}
+body{margin:0;padding:1.25rem}
+main{max-width:44rem;margin:auto}
+form{border:1px solid #888;border-radius:.65rem;padding:1rem}
+fieldset{display:grid;gap:.8rem;border:0;padding:0;margin:0}
+label{display:grid;gap:.25rem}
+input,select,button{font:inherit;padding:.45rem;max-width:100%}
+button{justify-self:start}
+[role=alert]{font-weight:600}

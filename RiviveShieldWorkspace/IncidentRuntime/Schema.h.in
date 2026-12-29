@@ -1,0 +1,3 @@
+// Disposable local integration only. No existing application database is migrated.
+constexpr char rs25Schema[] = R"rs25sql(@RS25_SCHEMA@)rs25sql";
+constexpr char rs25TransitionPolicy[] = R"rs25json(@RS25_POLICY@)rs25json";
