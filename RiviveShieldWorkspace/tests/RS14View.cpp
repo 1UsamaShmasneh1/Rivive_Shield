@@ -123,8 +123,17 @@ int main(int argc, char** argv) {
         ac.durable = true;
         ac.current = other;
         ac.historyPage = {other};
+        auto* shell = frame->FindWindow("Shell");
+        if (!shell) throw std::runtime_error("layout panel");
         for (const int width : {705,1280,790}) {
             frame->SetSize(frame->FromDIP(wxSize(width,650)));
+            wxYield();
+            // Windows can cap the top-level frame on small CI desktops.
+            // The real layout handler runs on Shell, which is a child panel.
+            const bool expectNarrow = width < 1090;
+            if (!expectNarrow && shell->GetClientSize().x < shell->FromDIP(1090)) {
+                shell->SetSize(shell->FromDIP(width), shell->GetSize().y);
+            }
             page->Scroll(0,0);
             wxYield();
             view.render(ac);
@@ -132,15 +141,18 @@ int main(int argc, char** argv) {
             auto* caption = frame->FindWindow("Subtitle");
             const auto available = caption->GetClientSize();
             const auto extent = caption->GetTextExtent(caption->GetLabel());
-            const bool narrow = frame->GetClientSize().x < 1090*frame->GetDPIScaleFactor();
+            const bool narrow = shell->GetClientSize().x < 1090*shell->GetDPIScaleFactor();
             std::cout << "widthDIP=" << width << " actualClient=" << frame->GetClientSize().x
+                      << " layoutPx=" << shell->GetClientSize().x
                       << " narrow=" << narrow << " captionPx=" << extent.x << " availablePx="
                       << available.x << std::endl;
-            test(narrow == (width < 1090) && caption->IsShownOnScreen() &&
+            test(narrow == expectNarrow && frame->FindWindow("Description")->IsShown() == !expectNarrow &&
+                 caption->IsShownOnScreen() &&
+                 frame->GetScreenRect().Contains(wxRect(caption->GetScreenPosition(), extent)) &&
                  page->GetScreenRect().Contains(caption->GetScreenRect()) &&
                  extent.x <= available.x && extent.y <= available.y &&
                  text("Subtitle").Lower().Contains("rule-based diagnosis"),
-                 narrow ? "visible narrow rule-based diagnosis" : "visible wide rule-based diagnosis");
+                 expectNarrow ? "visible narrow rule-based diagnosis" : "visible wide rule-based diagnosis");
         }
         test(text("State") == "RECOVERED" && text("Outcome1") == "Recovered" &&
              text("Final1") == "Verified + persisted" && text("Alert").Contains("were verified"),
